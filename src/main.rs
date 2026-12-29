@@ -1,0 +1,398 @@
+mod config;
+mod extract;
+mod volumes;
+
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Query, Request, State},
+    http::{HeaderMap, StatusCode, Uri, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use config::{Config, engines, valid_name};
+use hmac::{Hmac, Mac};
+use rusqlite::{Connection, params};
+use rust_embed::RustEmbed;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::Sha256;
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+#[derive(RustEmbed)]
+#[folder = "build/client/"]
+#[cfg_attr(debug_assertions, allow_missing = true)]
+struct Assets;
+
+async fn asset(uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    match Assets::get(path) {
+        Some(file) => (
+            [(header::CONTENT_TYPE, file.metadata.mimetype())],
+            file.data,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+type Shared = Arc<App>;
+const WEBHOOK_HEADER: &str = "X-FluxDown-Secret";
+
+struct App {
+    db: Mutex<Connection>,
+    secret: String,
+    worker: Semaphore,
+}
+
+impl App {
+    fn open() -> Result<Self> {
+        fs::create_dir_all("cache")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions("cache", fs::Permissions::from_mode(0o700))?;
+        }
+        let db = Connection::open("cache/fluxdown.sqlite3")?;
+        db.execute_batch("
+            CREATE TABLE IF NOT EXISTS settings (
+                id INTEGER PRIMARY KEY, config TEXT NOT NULL, secret TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY, task TEXT NOT NULL, filename TEXT NOT NULL,
+                rule TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL,
+                created INTEGER NOT NULL DEFAULT (unixepoch())
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS accepted_task ON events(task) WHERE status != 'failed';
+            UPDATE events SET status='failed', detail='Interrupted by server restart' WHERE status='running';
+        ")?;
+        db.execute(
+            "INSERT OR IGNORE INTO settings VALUES (1, ?1, ?2)",
+            params![
+                serde_json::to_string(&Config::default())?,
+                Uuid::new_v4().simple().to_string()
+            ],
+        )?;
+        let secret = db.query_row("SELECT secret FROM settings WHERE id=1", [], |r| r.get(0))?;
+        Ok(Self {
+            db: Mutex::new(db),
+            secret,
+            worker: Semaphore::new(1),
+        })
+    }
+
+    fn config(&self) -> Result<Config> {
+        let raw: String = self.db.lock().unwrap().query_row(
+            "SELECT config FROM settings WHERE id=1",
+            [],
+            |r| r.get(0),
+        )?;
+        Config::from_stored(&raw)
+    }
+
+    fn update(&self, id: i64, status: &str, detail: &str) -> Result<()> {
+        self.db.lock().unwrap().execute(
+            "UPDATE events SET status=?1,detail=?2 WHERE id=?3",
+            params![status, detail, id],
+        )?;
+        if let Err(e) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("cache/extract.log")
+            .and_then(|mut log| writeln!(log, "{} #{id} {status} {detail:?}", now()))
+        {
+            eprintln!("Cannot write log: {e}");
+        }
+        Ok(())
+    }
+
+    // Keep the reusable header token separate from the key used for signed deliveries.
+    fn header_token(&self) -> Hmac<Sha256> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.secret.as_bytes()).unwrap();
+        mac.update(WEBHOOK_HEADER.as_bytes());
+        mac
+    }
+
+    fn authenticated(&self, headers: &HeaderMap, body: &[u8]) -> bool {
+        if let Some(value) = headers.get(WEBHOOK_HEADER) {
+            return hex::decode(value.as_bytes())
+                .is_ok_and(|token| self.header_token().verify_slice(&token).is_ok());
+        }
+        let Some((timestamp, hash)) = headers
+            .get("X-FluxDown-Signature")
+            .and_then(|h| h.to_str().ok())
+            .and_then(|h| h.strip_prefix("t="))
+            .and_then(|h| h.split_once(",v1="))
+        else {
+            return false;
+        };
+        let (Ok(seconds), Ok(digest)) = (timestamp.parse::<u64>(), hex::decode(hash)) else {
+            return false;
+        };
+        if now().abs_diff(seconds) > 300 {
+            return false;
+        }
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.secret.as_bytes()).unwrap();
+        mac.update(timestamp.as_bytes());
+        mac.update(b".");
+        mac.update(body);
+        mac.verify_slice(&digest).is_ok()
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+struct ApiError(StatusCode, String);
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, self.1).into_response()
+    }
+}
+impl From<anyhow::Error> for ApiError {
+    fn from(error: anyhow::Error) -> Self {
+        eprintln!("{error:#}");
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Server error. Check the server log.".into(),
+        )
+    }
+}
+
+async fn settings(State(app): State<Shared>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({
+        "config": app.config()?,
+        "engines": engines(),
+        "header": WEBHOOK_HEADER,
+        "value": hex::encode(app.header_token().finalize().into_bytes()),
+    })))
+}
+
+async fn validate_patterns(Json(patterns): Json<Vec<String>>) -> Result<StatusCode, ApiError> {
+    regex::RegexSet::new(patterns).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn save(
+    State(app): State<Shared>,
+    Json(config): Json<Config>,
+) -> Result<StatusCode, ApiError> {
+    config
+        .validate()
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let raw = serde_json::to_string(&config).context("Serialize settings")?;
+    app.db
+        .lock()
+        .unwrap()
+        .execute("UPDATE settings SET config=?1 WHERE id=1", [raw])
+        .context("Save settings")?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize)]
+struct Event {
+    id: i64,
+    filename: String,
+    rule: String,
+    status: String,
+    detail: String,
+    created: i64,
+}
+
+#[derive(Deserialize)]
+struct Filter {
+    status: Option<String>,
+}
+
+async fn events(
+    State(app): State<Shared>,
+    Query(filter): Query<Filter>,
+) -> Result<Json<Vec<Event>>, ApiError> {
+    let db = app.db.lock().unwrap();
+    let mut query = db
+        .prepare(
+            "SELECT id,filename,rule,status,detail,created FROM events
+        WHERE ?1 IS NULL OR status=?1 ORDER BY id DESC LIMIT 100",
+        )
+        .context("Read events")?;
+    let rows = query
+        .query_map([filter.status], |r| {
+            Ok(Event {
+                id: r.get(0)?,
+                filename: r.get(1)?,
+                rule: r.get(2)?,
+                status: r.get(3)?,
+                detail: r.get(4)?,
+                created: r.get(5)?,
+            })
+        })
+        .context("Query events")?;
+    Ok(Json(
+        rows.collect::<rusqlite::Result<_>>()
+            .context("Load events")?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    event: String,
+    task: Option<Task>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Task {
+    id: String,
+    file_name: String,
+    save_dir: String,
+    total_bytes: i64,
+    status: i32,
+}
+
+fn process(app: &App, id: i64, config: &Config, rule: &config::Rule, task: Task) -> Result<String> {
+    valid_name(&task.file_name)?;
+    let mut save_dir = task.save_dir;
+    if !save_dir.ends_with(['/', '\\']) {
+        save_dir.push(if save_dir.contains('\\') { '\\' } else { '/' });
+    }
+    let directory = config.translate(&save_dir)?;
+    ensure!(
+        directory.is_absolute()
+            && !directory
+                .components()
+                .any(|c| c == std::path::Component::ParentDir),
+        "Map the download directory to an absolute local path without '..'"
+    );
+    let source = directory
+        .canonicalize()
+        .with_context(|| format!("Cannot open {}", directory.display()))?
+        .join(task.file_name);
+    let metadata = source
+        .symlink_metadata()
+        .with_context(|| format!("Cannot find {}", source.display()))?;
+    ensure!(metadata.is_file(), "Download is not a regular file");
+    ensure!(
+        task.total_bytes <= 0 || task.total_bytes as u64 == metadata.len(),
+        "File size does not match FluxDown"
+    );
+    let dest = extract::run(&source, &config.engine.path()?, rule, |detail| {
+        app.update(id, "running", &detail)
+    })?;
+    Ok(format!("Saved to {}", dest.display()))
+}
+
+async fn webhook(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, ApiError> {
+    if !app.authenticated(&headers, &body) {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "Invalid webhook header or expired signature".into(),
+        ));
+    }
+    let envelope: Envelope = serde_json::from_slice(&body)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    if envelope.event != "task.completed" {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let task = envelope
+        .task
+        .filter(|t| t.status == 3 && !t.id.is_empty() && !t.save_dir.is_empty())
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                "Expected a completed FluxDown task".into(),
+            )
+        })?;
+    let config = app.config()?;
+    let mut selected = None;
+    for (index, rule) in config.rules.iter().enumerate() {
+        if rule.matches(&task.file_name)? {
+            selected = Some(index);
+            break;
+        }
+    }
+    let Some(index) = selected else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let id = {
+        let db = app.db.lock().unwrap();
+        let inserted = db.execute(
+            "INSERT OR IGNORE INTO events(task, filename, rule, status, detail) VALUES (?1, ?2, ?3, 'running', 'Queued')",
+            params![task.id, task.file_name, config.rules[index].name],
+        ).context("Queue download")?;
+        if inserted == 0 {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        db.last_insert_rowid()
+    };
+    tokio::spawn(async move {
+        let _permit = app.worker.acquire().await.unwrap();
+        let state = app.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            process(&state, id, &config, &config.rules[index], task)
+        })
+        .await
+        .context("Extraction worker failed")
+        .and_then(|r| r);
+        let update = match result {
+            Ok(detail) => app.update(id, "completed", &detail),
+            Err(error) => app.update(id, "failed", &format!("{error:#}")),
+        };
+        if let Err(error) = update {
+            eprintln!("Cannot record task #{id}: {error:#}");
+        }
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
+// Keep the command editor local, including when accessed through a browser.
+async fn local(req: Request, next: Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok());
+    if !matches!(host, Some("127.0.0.1:38890" | "localhost:38890")) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = next.run(req).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    response
+        .headers_mut()
+        .insert(header::X_FRAME_OPTIONS, "DENY".parse().unwrap());
+    response
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:38890").await?;
+    let router = Router::new()
+        .route("/api/settings", get(settings).put(save))
+        .route("/api/patterns/validate", post(validate_patterns))
+        .route("/api/events", get(events))
+        .route("/api/webhook", post(webhook))
+        .fallback(asset)
+        .layer(middleware::from_fn(local))
+        .with_state(Arc::new(App::open()?));
+    println!("FluxDown Auto Extract: http://127.0.0.1:38890");
+    axum::serve(listener, router).await?;
+    Ok(())
+}

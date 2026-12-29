@@ -1,0 +1,80 @@
+name: Release executables
+
+on:
+    push:
+        tags: ["**"]
+
+permissions:
+    contents: read
+
+jobs:
+    build:
+        if: github.event.created
+        name: Build ${{ matrix.platform }}
+        runs-on: ${{ matrix.runner }}
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - platform: linux-arm64
+                      runner: ubuntu-26.04-arm
+                      target: aarch64-unknown-linux-musl
+                    - platform: linux-amd64
+                      runner: ubuntu-latest
+                      target: x86_64-unknown-linux-musl
+                    - platform: windows-amd64
+                      runner: windows-latest
+                      target: x86_64-pc-windows-msvc
+                      extension: .exe
+                    - platform: macos-arm64
+                      runner: macos-latest
+                      target: aarch64-apple-darwin
+
+        env:
+            EXECUTABLE: fluxdown-auto-extract-${{ matrix.platform }}${{ matrix.extension }}
+        steps:
+            - uses: actions/checkout@v6
+            - uses: actions/setup-node@v6
+              with:
+                  node-version: 24
+                  cache: npm
+            - name: Install musl compiler for bundled SQLite
+              if: runner.os == 'Linux'
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y musl-tools
+                  echo "TARGET_CC=musl-gcc" >> "$GITHUB_ENV"
+            - run: rustup target add ${{ matrix.target }}
+            - run: npm ci
+            - run: npm run build
+            - run: cargo build --locked --release --target ${{ matrix.target }}
+            - name: Name executable
+              shell: bash
+              run: cp target/${{ matrix.target }}/release/fluxdown-auto-extract${{ matrix.extension }} "$EXECUTABLE"
+            - uses: actions/upload-artifact@v7
+              with:
+                  path: ${{ env.EXECUTABLE }}
+                  archive: false
+                  if-no-files-found: error
+
+    release:
+        needs: build
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/download-artifact@v8
+              with:
+                  path: dist
+                  merge-multiple: true
+            - name: Publish GitHub release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  release_flag=--latest
+                  if [[ ${GITHUB_REF_NAME,,} =~ -(rc|beta)([.-]?[0-9]+)*$ ]]; then
+                      release_flag=--prerelease
+                  fi
+                  gh release create --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+                      "$release_flag" -- "$GITHUB_REF_NAME" \
+                      dist/fluxdown-auto-extract-{linux-arm64,linux-amd64,windows-amd64.exe,macos-arm64}

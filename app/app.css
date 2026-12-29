@@ -1,0 +1,562 @@
+@font-face {
+    font-family: Inter;
+    font-style: normal;
+    font-display: swap;
+    font-weight: 100 900;
+    src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
+}
+:root {
+    --muted: var(--mui-palette-text-secondary);
+    --accent: var(--mui-palette-primary-main);
+    --tint: rgba(var(--mui-palette-primary-mainChannel) / 0.22);
+    --line: var(--mui-palette-divider);
+    --ink: #235152;
+}
+:root.dark {
+    --ink: #f5ded9;
+}
+body {
+    overflow-wrap: anywhere;
+}
+h1,
+h2,
+h3,
+p {
+    margin: 0;
+}
+h1,
+h2,
+h3,
+strong {
+    font-weight: 650;
+}
+h1,
+h2 {
+    font-size: 1.24rem;
+    letter-spacing: -0.035em;
+}
+h3 {
+    font-size: 1rem;
+    letter-spacing: -0.018em;
+}
+small {
+    display: block;
+    color: var(--muted);
+    line-height: 1.5;
+    font-size: 0.84rem;
+}
+.row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.grow {
+    flex: 1;
+    min-width: 0;
+}
+.mark {
+    color: var(--accent);
+    flex-shrink: 0;
+}
+.shell,
+.fields,
+.feed,
+.empty,
+.quiet,
+.workflow,
+.rule {
+    display: flex;
+    flex-direction: column;
+}
+.shell {
+    height: 100dvh;
+}
+.loading {
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+}
+.island.MuiPaper-root,
+.MuiDialog-root .MuiDialog-paper {
+    background: var(--mui-palette-background-paper);
+    border-radius: 20px;
+    box-shadow:
+        0 2px 4px rgb(24 36 44 / 5%),
+        0 9px 28px rgb(24 36 44 / 6%);
+}
+.top {
+    padding: 14px 20px;
+    gap: 14px;
+}
+.panels {
+    --card-width: 318px;
+    --card-gap: 18px;
+    --rules-inset: 4px;
+    --feed-min: clamp(233px, 28vw, 388px);
+    --feed-max: min(33vw, 388px);
+    --feed-width: var(--feed-min);
+    display: grid;
+    gap: var(--panel-gap);
+    grid-template-columns: minmax(0, 1fr) var(--feed-width);
+    flex: 1;
+    min-height: 0;
+}
+@supports (width: round(down, 10px, 1px)) {
+    .panels:has(.cards) {
+        /* Reserve complete card columns before giving the remainder to Events. */
+        --pitch: calc(var(--card-width) + var(--card-gap));
+        --room: calc(
+            100% - var(--panel-gap) - 2 * var(--rules-inset) - var(--rules-scrollbar, 0px) +
+                var(--card-gap)
+        );
+        --cards-width: min(
+            round(down, var(--room) - var(--feed-min), var(--pitch)),
+            var(--rule-count) * var(--pitch)
+        );
+        --feed-width: clamp(var(--feed-min), var(--room) - var(--cards-width), var(--feed-max));
+    }
+}
+main,
+.log {
+    overflow: auto;
+    scrollbar-width: thin;
+}
+main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 4px var(--rules-inset) 0;
+}
+.heading {
+    margin-bottom: 10px;
+    min-height: 38px;
+}
+.cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-width)), 1fr));
+    gap: var(--card-gap);
+    margin: 18px 0 28px;
+}
+.rule {
+    padding: 20px 20px 10px;
+}
+.rule.off > :not(.actions) {
+    opacity: 0.62;
+}
+.format,
+.stepIcon {
+    display: grid;
+    place-items: center;
+    background: var(--tint);
+    color: var(--ink);
+    border-radius: 12px;
+    min-width: 42px;
+    height: 42px;
+    font-weight: 750;
+}
+.format {
+    font-size: 0.88rem;
+    text-transform: uppercase;
+}
+.rule small {
+    margin: 18px 0 4px;
+}
+.rule code {
+    flex: 1;
+    white-space: pre-wrap;
+    font-size: 0.9rem;
+}
+.info {
+    font-size: 0.83rem;
+    color: var(--muted);
+    margin: 20px 0;
+    gap: 6px;
+}
+.info svg:nth-child(2) {
+    margin-left: 10px;
+}
+.actions {
+    border-top: 1px solid var(--line);
+    padding-top: 9px;
+    gap: 4px;
+}
+.empty,
+.quiet {
+    text-align: center;
+    align-items: center;
+    justify-content: center;
+}
+.empty {
+    flex: 1 0 auto;
+    padding: 40px 25px;
+    gap: 12px;
+}
+.boxArt {
+    color: var(--ink);
+    margin-bottom: 8px;
+}
+.empty p {
+    color: var(--muted);
+    font-size: 0.94rem;
+    max-width: 390px;
+    line-height: 1.65;
+    margin-bottom: 12px;
+}
+.feed {
+    container-type: inline-size;
+    padding: 22px 18px 12px;
+    min-height: 0;
+}
+.feed h2 {
+    margin: 0 4px 16px;
+}
+.filters {
+    display: flex;
+    gap: 2px;
+    background: var(--mui-palette-action-hover);
+    padding: 4px;
+    border-radius: 12px;
+    margin-bottom: 10px;
+}
+.filters .MuiButtonBase-root {
+    flex: 1;
+    padding: 7px 5px;
+    border-radius: 9px;
+    font-weight: 550;
+    font-size: 0.8rem;
+    color: var(--muted);
+}
+.filters .MuiButtonBase-root[aria-pressed="true"] {
+    background: var(--accent);
+    color: #192929;
+}
+@container (max-width: 290px) {
+    .filters {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+    }
+    .event .row {
+        flex-wrap: wrap;
+        gap: 2px 8px;
+    }
+}
+.log {
+    flex: 1;
+}
+.quiet {
+    min-height: 235px;
+    gap: 6px;
+    font-size: 0.95rem;
+}
+.quiet svg {
+    color: var(--ink);
+    opacity: 0.55;
+    margin-bottom: 8px;
+}
+.event {
+    display: flex;
+    gap: 10px;
+    font-size: 0.87rem;
+    padding: 16px 4px;
+    align-items: start;
+}
+.event + .event {
+    border-top: 1px solid var(--line);
+}
+.event .row {
+    justify-content: space-between;
+    font-size: 0.77rem;
+    text-transform: capitalize;
+    margin-bottom: 5px;
+}
+.event time {
+    color: var(--muted);
+}
+.event small {
+    margin-top: 3px;
+}
+.running {
+    color: #386aa6;
+}
+.completed {
+    color: #24764b;
+}
+.failed {
+    color: #bc3838;
+}
+.dark .running {
+    color: #9bcaff;
+}
+.dark .completed {
+    color: #9ddfac;
+}
+.dark .failed {
+    color: #ffacac;
+}
+.MuiDialog-root .MuiDialogTitle-root {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-weight: 650;
+    letter-spacing: -0.03em;
+    padding: 22px 24px;
+}
+.MuiDialog-root .MuiDialogActions-root {
+    padding: 16px 24px;
+    border-top: 1px solid var(--line);
+}
+.MuiDialog-root .MuiAlert-root {
+    overflow: auto;
+    max-height: 120px;
+    flex-shrink: 0;
+}
+.MuiButton-root.MuiButton-contained {
+    border-radius: 11px;
+    padding: 9px 18px;
+    box-shadow: none;
+}
+.MuiButton-root.MuiButton-outlined:not(.MuiButton-colorError) {
+    border-color: var(--line);
+}
+.MuiButton-root.MuiButton-outlined {
+    border-radius: 10px;
+}
+.MuiButtonBase-root:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+}
+.fields {
+    gap: 16px;
+}
+.fields .MuiFormControlLabel-label {
+    font-size: 0.9rem;
+}
+.fields .MuiOutlinedInput-root {
+    border-radius: 10px;
+}
+.fields .MuiFormLabel-root.Mui-focused {
+    color: var(--ink);
+}
+.setup section + section {
+    border-top: 1px solid var(--line);
+    padding-top: 16px;
+}
+.setup section h3 + small {
+    margin-top: -9px;
+}
+.replacement,
+.condition {
+    display: grid;
+    grid-template-columns: 106px 1fr 1fr auto;
+    align-items: center;
+    gap: 8px;
+}
+.replacement .row {
+    gap: 0;
+}
+.condition {
+    grid-template-columns: 1.25fr 1fr 1fr auto;
+}
+.switches {
+    flex-wrap: wrap;
+}
+.pair > * {
+    flex: 1;
+}
+.editor .MuiDialog-paper {
+    max-width: 740px;
+}
+.workflow,
+.loopBlock {
+    align-items: center;
+    gap: calc(0.3 * var(--mui-spacing, 8px));
+}
+.workflow {
+    margin-inline: auto;
+    padding: 3px 0;
+    max-width: 650px;
+}
+.loopBlock {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    padding: 14px 0 14px 16px;
+    border: 2px solid var(--accent);
+    border-right: 0;
+    border-radius: 16px 0 0 16px;
+}
+.loopBlock[data-disabled="true"],
+.node[data-state="disabled"] {
+    border-color: var(--line);
+    color: var(--mui-palette-text-disabled);
+}
+.loopHeader {
+    width: 100%;
+    margin-bottom: 12px;
+}
+.loopHeader .MuiTextField-root {
+    width: 155px;
+}
+.stepArrow {
+    color: var(--mui-palette-action-disabled);
+    overflow: visible;
+}
+.stepArrow[data-state="completed"] {
+    color: var(--mui-palette-success-main);
+}
+.stepArrow[data-state="active"] {
+    color: var(--mui-palette-secondary-main);
+}
+.arrowGlow {
+    display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .stepArrow[data-state="active"] .arrowBase {
+        opacity: 0.3;
+    }
+    .arrowGlow {
+        display: inline;
+        filter: drop-shadow(0 0 2px currentColor) drop-shadow(0 0 3px currentColor);
+    }
+    .arrowTrail {
+        animation: arrowTravel 2.1s linear infinite;
+    }
+}
+@keyframes arrowTravel {
+    from {
+        transform: translateY(-100%);
+    }
+    to {
+        transform: translateY(100%);
+    }
+}
+.node {
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 15px;
+}
+.node[data-state="disabled"] :is(small, .stepIcon) {
+    color: inherit;
+}
+.node[data-state="disabled"] .stepIcon {
+    background: var(--mui-palette-action-hover);
+}
+.node[data-state="completed"] .stepIcon {
+    color: var(--mui-palette-success-dark);
+    background: rgba(var(--mui-palette-success-mainChannel) / 0.14);
+}
+.node.expanded {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--tint);
+}
+.node .nodeTitle {
+    scroll-margin-top: 8px;
+    text-align: left;
+    padding: 14px 16px;
+    display: flex;
+    gap: 14px;
+    width: 100%;
+    border-radius: 14px;
+}
+.loopBlock .nodeTitle {
+    scroll-margin-top: 84px;
+}
+.nodeTitle:hover {
+    background: var(--mui-palette-action-hover);
+}
+.nodeTitle strong {
+    font-size: 0.96rem;
+}
+.nodeTitle small {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.expanded .caret {
+    transform: rotate(180deg);
+}
+.nodeBody {
+    padding: 10px 16px 18px;
+}
+.items .row {
+    gap: 2px;
+}
+.items .or {
+    text-align: center;
+    margin-block: -10px;
+}
+@media (max-width: 850px) {
+    .shell {
+        height: auto;
+        min-height: 100dvh;
+    }
+    .panels {
+        display: flex;
+        flex-direction: column;
+    }
+    main {
+        flex: 1 0 auto;
+        padding: 10px 2px;
+        overflow: visible;
+    }
+    .feed {
+        min-height: 325px;
+        max-height: 75dvh;
+        padding: 16px 12px;
+    }
+    .empty {
+        min-height: 320px;
+        padding: 24px 20px;
+    }
+}
+@media (max-width: 620px) {
+    .top {
+        gap: 10px;
+        padding: 12px;
+    }
+    h1,
+    h2 {
+        font-size: 1.07rem;
+    }
+    .MuiDialog-root .MuiDialog-paper {
+        margin: 8px;
+        max-height: calc(100dvh - 16px);
+        width: calc(100% - 16px);
+    }
+    .MuiDialog-root .MuiDialogTitle-root,
+    .MuiDialog-root .MuiDialogContent-root,
+    .MuiDialog-root .MuiDialogActions-root {
+        padding: 16px;
+    }
+    .node .nodeTitle {
+        gap: 10px;
+        padding: 12px;
+    }
+    .nodeBody {
+        padding: 8px 12px 14px;
+    }
+    .loopBlock {
+        padding-left: 8px;
+    }
+    .loopHeader {
+        flex-wrap: wrap;
+    }
+    .replacement,
+    .condition {
+        grid-template-columns: 1fr 1fr;
+        gap: 14px 8px;
+    }
+    .replacement .row,
+    .condition .MuiIconButton-root {
+        justify-self: end;
+    }
+    .pair {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 16px;
+    }
+    .filters .MuiButtonBase-root {
+        font-size: 0.75rem;
+        padding-inline: 2px;
+    }
+}
