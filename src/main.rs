@@ -375,22 +375,21 @@ async fn webhook(
     Ok(StatusCode::ACCEPTED)
 }
 
-// Reject arbitrary DNS names to keep the command editor protected from DNS rebinding.
 async fn check_host(State(addr): State<SocketAddr>, req: Request, next: Next) -> Response {
-    let Some(host) = req
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return StatusCode::FORBIDDEN.into_response();
-    };
-    let (host, port) = host.split_once(':').unwrap_or((host, "80"));
-    let allowed = host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<Ipv4Addr>()
-            .is_ok_and(|ip| addr.ip().is_unspecified() || addr.ip() == ip);
-    if !allowed || port.parse::<u16>() != Ok(addr.port()) {
-        return StatusCode::FORBIDDEN.into_response();
+    // Protect --host-only from DNS rebinding. Proxies may forward any host and port otherwise.
+    if addr.ip().is_loopback() {
+        let Some(host) = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+        else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        let (host, port) = host.split_once(':').unwrap_or((host, "80"));
+        let allowed = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
+        if !allowed || port.parse::<u16>() != Ok(addr.port()) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
     }
     let mut response = next.run(req).await;
     response
@@ -414,10 +413,15 @@ async fn main() -> Result<()> {
                 continue;
             }
             "-p" | "--port" => args.next().context("Missing port number")?,
+            "--version" => {
+                println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
             "-h" | "--help" => {
                 println!("Usage: fluxdown-auto-extract [-p|--port PORT] [--host-only]");
                 println!("Listen on all IPv4 interfaces by default (port 38890).");
                 println!("Use --host-only to listen only on 127.0.0.1.");
+                println!("Use --version to print the version and exit.");
                 return Ok(());
             }
             _ => arg

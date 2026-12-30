@@ -14,7 +14,9 @@ npm run release
 ./target/release/fluxdown-auto-extract --host-only
 ```
 
-By default, the server listens on **all IPv4 interfaces** (`0.0.0.0:38890`). The example uses `--host-only` to listen only on `127.0.0.1`. Set the port with `-p 8080` or `--port 8080`; either works with `--host-only`.
+By default, the server listens on **all IPv4 interfaces** (`0.0.0.0:38890`) and accepts any HTTP `Host` header, including a proxy's public hostname and port. With `--host-only`, it listens only on `127.0.0.1` and requires `localhost` or `127.0.0.1` with the listening port.
+
+Set the port with `-p 8080` or `--port 8080`; either works with `--host-only`. Use `--version` to print the version without starting the server.
 
 **Restrict access to trusted users.** Anyone who can reach the dashboard or settings API can read passwords and configure shell commands without logging in. Use `--host-only` or restrict access with a firewall.
 
@@ -22,7 +24,7 @@ Only the executable and 7-Zip are needed at runtime. Start the executable in a w
 
 ## Connect FluxDown
 
-1. Open <http://127.0.0.1:38890>, substituting the server's IPv4 address and chosen port as needed. Choose **Automatic** (prefer `7zz`, then `7z`) or pin an executable. Add path mappings if FluxDown and the extractor see the same storage under different paths.
+1. Open <http://127.0.0.1:38890>, substituting the server's hostname or IPv4 address and chosen port as needed. Choose **Automatic** (prefer `7zz`, then `7z`) or pin an executable. Add path mappings if FluxDown and the extractor see the same storage under different paths.
 2. In **Connect FluxDown**, **Host** defaults to the browser's host and port. Change it if FluxDown needs a different address (include https:// for an HTTPS proxy). This changes the displayed URL, not the listening address.
 3. In FluxDown → **Self-hosted webhooks**, add a **Custom** endpoint for **task.completed**. Copy the **Webhook URL**, allowing HTTP only for localhost. Add **Header** and **Value** as a custom header pair. Leave the signing secret and body template blank.
 4. Create a rule. For example, choose **7z** and enter `^1111$` to match `1111.7z` or any numbered part such as `1111.7z.002`. Keep all volumes together. A completion notification for any part can trigger extraction.

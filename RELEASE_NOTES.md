@@ -1,4 +1,2 @@
-- **Network default changed:** The server now listens on all IPv4 interfaces (`0.0.0.0:38890`). Use `--host-only` to keep access local or restrict access with a firewall. Anyone who can reach the dashboard can read passwords and configure shell commands without signing in. Set the port with `-p` or `--port`.
-- Any volume can trigger extraction. Incomplete archives appear as **Skipped** in Events and are checked again on the next matching notification.
-- Output folders now use the archive’s base name instead of the `.extracted` suffix. A single enclosing folder is folded into the name, so `photos.7z` containing only `summer/` produces `photos_summer/`.
-- **Clear up** now supports root-relative filters and shell commands after filtering. If an existing rule has both Include and Exclude patterns, choose one mode and save the rule before using it again.
+- Fixed `403 Forbidden` responses when a reverse proxy forwards a different hostname or port. By default, the server now accepts any HTTP `Host` header. Use `--host-only` to keep localhost and port checks, and restrict dashboard access to trusted users.
+- Added `--version` to print the installed version and exit without starting the server.
