@@ -4,7 +4,7 @@ A local dashboard that unpacks completed FluxDown downloads using saved rules. T
 
 ## Build and run
 
-Pushing a new tag starts the [release workflow](.github/workflows/build.yml). It builds Linux ARM64, Linux AMD64, Windows AMD64, and macOS ARM64 executables directly on matching GitHub-hosted runners, without Docker. Once all four builds succeed, it publishes the binaries together on [GitHub Releases](https://github.com/starstreammm/fluxdown-auto-extract/releases). Tags ending in `-rc` or `-beta`, optionally followed by a version number (for example, `v0.1.0-rc1` or `v1.0.0-beta.2`), produce prereleases. GitHub marks every other new release as **Latest**. On Linux and macOS, use `chmod +x <filename>` after downloading.
+Pushing a new tag starts the [release workflow](.github/workflows/build.yml). Linux ARM64, Linux AMD64, and Windows AMD64 build on GitHub-hosted runners. The macOS ARM64 build runs on a self-hosted Apple Silicon Mac with native Rust and Xcode Command Line Tools installed. All builds run without Docker. Once all four builds succeed, the workflow publishes the binaries together on [GitHub Releases](https://github.com/starstreammm/fluxdown-auto-extract/releases). Tags ending in `-rc` or `-beta`, optionally followed by a version number (for example, `v0.1.0-rc1` or `v1.0.0-beta.2`), produce prereleases. GitHub marks every other new release as **Latest**. On Linux and macOS, use `chmod +x <filename>` after downloading.
 
 Use a current stable Rust toolchain, a C compiler for bundled SQLite, Node.js 22.12+ and npm. Install a current `7zz` or `7z` on the server's PATH with support for the archive formats you need.
 

@@ -1,4 +1,5 @@
 name: Release executables
+run-name: Release ${{ github.ref_name }}
 
 on:
     push:
@@ -9,7 +10,7 @@ permissions:
 
 jobs:
     build:
-        if: github.event.created
+        if: github.event.deleted == false
         name: Build ${{ matrix.platform }}
         runs-on: ${{ matrix.runner }}
         strategy:
@@ -27,16 +28,18 @@ jobs:
                       target: x86_64-pc-windows-msvc
                       extension: .exe
                     - platform: macos-arm64
-                      runner: macos-latest
+                      runner: [self-hosted, macOS, ARM64]
                       target: aarch64-apple-darwin
 
         env:
             EXECUTABLE: fluxdown-auto-extract-${{ matrix.platform }}${{ matrix.extension }}
         steps:
-            - uses: actions/checkout@v6
-            - uses: actions/setup-node@v6
+            - uses: actions/checkout@v7
               with:
-                  node-version: 24
+                  persist-credentials: false
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 26
                   cache: npm
             - name: Install musl compiler for bundled SQLite
               if: runner.os == 'Linux'
@@ -45,6 +48,7 @@ jobs:
                   sudo apt-get install -y musl-tools
                   echo "TARGET_CC=musl-gcc" >> "$GITHUB_ENV"
             - run: rustup target add ${{ matrix.target }}
+              if: runner.os != 'macOS'
             - run: npm ci
             - run: npm run build
             - run: cargo build --locked --release --target ${{ matrix.target }}
@@ -63,6 +67,9 @@ jobs:
         permissions:
             contents: write
         steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
             - uses: actions/download-artifact@v8
               with:
                   path: dist
@@ -75,6 +82,7 @@ jobs:
                   if [[ ${GITHUB_REF_NAME,,} =~ -(rc|beta)([.-]?[0-9]+)*$ ]]; then
                       release_flag=--prerelease
                   fi
-                  gh release create --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+                  gh release create --repo "$GITHUB_REPOSITORY" --verify-tag \
+                      --title "$GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md \
                       "$release_flag" -- "$GITHUB_REF_NAME" \
                       dist/fluxdown-auto-extract-{linux-arm64,linux-amd64,windows-amd64.exe,macos-arm64}

@@ -118,23 +118,51 @@ function Conditions({ rule, patch }: { rule: Rule; patch: (value: Partial<Rule>)
         patch({ conditions: rule.conditions.map((c, j) => (j === i ? { ...c, ...value } : c)) });
     return (
         <>
-            <h3>Loop conditions</h3>
+            <div className="row conditionHeader">
+                <h3 className="grow">Loop conditions</h3>
+                <Button
+                    size="small"
+                    color="inherit"
+                    startIcon={<Add />}
+                    onClick={() =>
+                        patch({
+                            conditions: [
+                                ...rule.conditions,
+                                { item: "count", op: ">", value: "1" },
+                            ],
+                        })
+                    }
+                >
+                    Add condition
+                </Button>
+            </div>
             <small>
-                Checked before each additional layer, using only the previous layer’s output. Layer
-                numbers start at 1.
+                {rule.layers === 1
+                    ? "Set Maximum layers to 2 or more to use conditions."
+                    : "Starting at layer 2, check the layer number or the previous layer’s files."}
             </small>
             {rule.conditions.length > 0 && (
-                <div className="row switches">
-                    <Toggle
-                        label={rule.matchAll ? "AND · all" : "OR · any"}
-                        value={rule.matchAll}
-                        change={(matchAll) => patch({ matchAll })}
-                    />
-                    <Toggle
-                        label={rule.breakOnMatch ? "Break on match" : "Continue only on match"}
-                        value={rule.breakOnMatch}
-                        change={(breakOnMatch) => patch({ breakOnMatch })}
-                    />
+                <div className="row pair">
+                    <TextField
+                        select
+                        size="small"
+                        label="Loop action"
+                        value={rule.breakOnMatch ? "stop" : "continue"}
+                        onChange={(e) => patch({ breakOnMatch: e.target.value === "stop" })}
+                    >
+                        <MenuItem value="stop">Stop on match</MenuItem>
+                        <MenuItem value="continue">Continue only on match</MenuItem>
+                    </TextField>
+                    <TextField
+                        select
+                        size="small"
+                        label="Match"
+                        value={rule.matchAll ? "all" : "any"}
+                        onChange={(e) => patch({ matchAll: e.target.value === "all" })}
+                    >
+                        <MenuItem value="all">All conditions (AND)</MenuItem>
+                        <MenuItem value="any">Any condition (OR)</MenuItem>
+                    </TextField>
                 </div>
             )}
             {rule.conditions.map((c, i) => (
@@ -153,7 +181,7 @@ function Conditions({ rule, patch }: { rule: Rule; patch: (value: Partial<Rule>)
                             });
                         }}
                     >
-                        <MenuItem value="layer">Current layer</MenuItem>
+                        <MenuItem value="layer">Layer number</MenuItem>
                         <MenuItem value="count">Number of files</MenuItem>
                         <MenuItem value="filenames">Filenames</MenuItem>
                     </TextField>
@@ -193,18 +221,6 @@ function Conditions({ rule, patch }: { rule: Rule; patch: (value: Partial<Rule>)
                     </IconButton>
                 </div>
             ))}
-            <Button
-                variant="outlined"
-                color="inherit"
-                startIcon={<Add />}
-                onClick={() =>
-                    patch({
-                        conditions: [...rule.conditions, { item: "count", op: ">", value: "1" }],
-                    })
-                }
-            >
-                Add condition
-            </Button>
         </>
     );
 }
@@ -406,10 +422,23 @@ export default function Workflow({
                         <Preparation step={rule.before} change={(before) => patch({ before })} />,
                     )}
                     {arrow(1)}
-                    <div className="loopBlock" data-disabled={unlocked < 2}>
+                    <section
+                        className="loopBlock"
+                        aria-label="Layer loop"
+                        data-disabled={unlocked < 2}
+                    >
                         <div className="row loopHeader">
-                            <Loop fontSize="small" />
-                            <h3 className="grow">Layer loop</h3>
+                            <span className="stepIcon">
+                                <Loop />
+                            </span>
+                            <div className="grow">
+                                <h3>Layer loop</h3>
+                                <small>
+                                    {rule.layers === 1
+                                        ? "Extract a single layer."
+                                        : "Each new layer uses the previous layer’s output."}
+                                </small>
+                            </div>
                             <TextField
                                 size="small"
                                 label="Maximum layers"
@@ -432,7 +461,7 @@ export default function Workflow({
                             `${count(rule.conditions.length, "condition")} · ${summary(rule.each)}`,
                             <>
                                 <Conditions rule={rule} patch={patch} />
-                                <h3>Layer actions</h3>
+                                <h3 className="layerActions">Layer actions</h3>
                                 <Preparation step={rule.each} change={(each) => patch({ each })}>
                                     <Toggle
                                         label="Auto-rename archives and numbered volumes"
@@ -461,7 +490,7 @@ export default function Workflow({
                                 />
                             </>,
                         )}
-                    </div>
+                    </section>
                     {arrow(3)}
                     {node(
                         4,

@@ -4,3 +4,5 @@
 /build/
 /.react-router/
 .DS_Store
+/actions-runner/
+/release.sh
