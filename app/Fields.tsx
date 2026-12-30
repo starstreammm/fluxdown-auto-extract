@@ -130,20 +130,5 @@ export function Replacements({
 }
 
 export function Mark() {
-    return (
-        <svg
-            className="mark"
-            aria-hidden="true"
-            width="40"
-            height="40"
-            viewBox="0 0 40 40"
-            fill="none"
-        >
-            <rect width="40" height="40" rx="12" fill="currentColor" />
-            <g stroke="#143f41" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M8 17.5 20 23l12-5.5M8 17.5V27l12 5.5L32 27v-9.5M20 23v9.5M8 17.5l5-2.4m19 2.4-5-2.4" />
-                <path d="M20 7v10m-4.2-4.2L20 17l4.2-4.2" />
-            </g>
-        </svg>
-    );
+    return <img className="mark" src="/icon.svg" width="40" height="40" alt="" />;
 }

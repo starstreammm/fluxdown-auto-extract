@@ -225,6 +225,67 @@ function Conditions({ rule, patch }: { rule: Rule; patch: (value: Partial<Rule>)
     );
 }
 
+function ClearUp({ rule, patch }: { rule: Rule; patch: (value: Partial<Rule>) => void }) {
+    const mode = rule.filterMode;
+    return (
+        <>
+            <small>
+                Save beside the download in a new &lt;filename&gt; folder. If the archive contains a
+                single top-level folder, save its contents in &lt;filename&gt;_&lt;folder&gt;
+                instead.
+            </small>
+            <div className="filters" role="group" aria-label="Clear up mode">
+                {(["include", "exclude"] as const).map((filterMode) => (
+                    <ButtonBase
+                        key={filterMode}
+                        aria-pressed={mode === filterMode}
+                        onClick={() => patch({ filterMode })}
+                    >
+                        {filterMode === "include" ? "Include" : "Exclude"}
+                    </ButtonBase>
+                ))}
+            </div>
+            {mode === null ? (
+                <Alert severity="warning">
+                    This rule has both lists. Choose Include or Exclude before running it. Only the
+                    selected list will apply.
+                </Alert>
+            ) : (
+                <>
+                    <small>
+                        {mode === "include"
+                            ? "Keep only files that match any regex."
+                            : "Skip files that match any regex."}{" "}
+                        Use / for the output root. For example, folder1/file3 and /folder1/file3
+                        both match that path. Matching a folder also matches its contents. Leave the
+                        list empty to keep everything.
+                    </small>
+                    <Items
+                        label={mode === "include" ? "Include regex" : "Exclude regex"}
+                        rows={rule[mode]}
+                        change={(rows) => patch({ [mode]: rows })}
+                    />
+                </>
+            )}
+            <small>
+                Optional commands run in order in the filtered output folder before it is saved.
+                Only use trusted commands.
+            </small>
+            <Items
+                kind="command"
+                label="Shell command"
+                rows={rule.cleanupCommands}
+                change={(cleanupCommands) => patch({ cleanupCommands })}
+            />
+            <Toggle
+                label="Delete the downloaded file after success"
+                value={rule.deleteOriginal}
+                change={(deleteOriginal) => patch({ deleteOriginal })}
+            />
+        </>
+    );
+}
+
 export default function Workflow({
     initial,
     creating,
@@ -261,7 +322,9 @@ export default function Workflow({
                 c.item === "filenames" ? !!c.value : /^\d+$/.test(c.value),
             ),
         true,
-        rule.include.every(Boolean) && rule.exclude.every(Boolean),
+        rule.filterMode !== null &&
+            rule[rule.filterMode].every(Boolean) &&
+            rule.cleanupCommands.every((command) => command.trim() !== ""),
     ];
     // Recheck edited regexes in Rust, not with the browser's different regex dialect.
     const unchecked = (step: Step, previous: Step) =>
@@ -359,6 +422,14 @@ export default function Workflow({
     const summary = (step: Step) =>
         `${count(step.renames.length, "rename")} · ${count(step.commands.length, "command")}`;
     const pw = rule.passwords;
+    const original = rule.deleteOriginal ? "Delete the original on success" : "Keep the original";
+    const cleanup = [
+        rule.filterMode === "include" ? "Include" : "Exclude",
+        rule.cleanupCommands.length ? count(rule.cleanupCommands.length, "command") : "",
+        original,
+    ]
+        .filter(Boolean)
+        .join(" · ");
     return (
         <Dialog
             open
@@ -401,9 +472,10 @@ export default function Workflow({
                                 </TextField>
                             </div>
                             <small>
-                                Use Rust regex without / delimiters. A matching archive suffix is
-                                removed first: 1111.{rule.archive}.001 becomes 1111. Other filenames
-                                are matched in full, including their extension.
+                                Use Rust regex without / delimiters. Both 1111.{rule.archive} and
+                                1111.{rule.archive}.002 match only as 1111. Unrecognized suffixes
+                                stay in the filename. Any volume can trigger extraction once the set
+                                is complete.
                             </small>
                             <Items
                                 required
@@ -496,31 +568,8 @@ export default function Workflow({
                         4,
                         <Folder />,
                         "Clear up",
-                        rule.deleteOriginal
-                            ? "Delete the original on success"
-                            : "Keep the original",
-                        <>
-                            <small>
-                                Save beside the download in a new &lt;filename&gt;.extracted folder.
-                                Regexes match names, relative paths and parent folders. Leave
-                                includes empty to keep everything. Excludes take priority.
-                            </small>
-                            <Items
-                                label="Include regex"
-                                rows={rule.include}
-                                change={(include) => patch({ include })}
-                            />
-                            <Items
-                                label="Exclude regex"
-                                rows={rule.exclude}
-                                change={(exclude) => patch({ exclude })}
-                            />
-                            <Toggle
-                                label="Delete the downloaded file after success"
-                                value={rule.deleteOriginal}
-                                change={(deleteOriginal) => patch({ deleteOriginal })}
-                            />
-                        </>,
+                        rule.filterMode === null ? "Choose Include or Exclude" : cleanup,
+                        <ClearUp rule={rule} patch={patch} />,
                     )}
                 </div>
             </DialogContent>

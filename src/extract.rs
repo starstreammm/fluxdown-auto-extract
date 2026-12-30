@@ -1,5 +1,5 @@
 use crate::{
-    config::{Rule, Step, filters, valid_name},
+    config::{FilterMode, Rule, Step, filters, valid_name},
     volumes,
 };
 use anyhow::{Context, Result, ensure};
@@ -58,7 +58,11 @@ fn prepare(root: &Path, step: &Step, layer: usize, rule: &Rule) -> Result<()> {
             }
         }
     }
-    for (index, command) in step.commands.iter().enumerate() {
+    run_commands(root, &step.commands, layer)
+}
+
+fn run_commands(root: &Path, commands: &[String], layer: usize) -> Result<()> {
+    for (index, command) in commands.iter().enumerate() {
         #[cfg(unix)]
         let mut shell = Command::new("/bin/sh");
         #[cfg(unix)]
@@ -79,17 +83,11 @@ fn prepare(root: &Path, step: &Step, layer: usize, rule: &Rule) -> Result<()> {
     Ok(())
 }
 
-fn unpack(engine: &Path, root: &Path, inputs: &[PathBuf], rule: &Rule) -> Result<PathBuf> {
-    let archives = volumes::archives(inputs, rule.archive)?;
+fn unpack(engine: &Path, root: &Path, archives: &[PathBuf], rule: &Rule) -> Result<PathBuf> {
     let output = root.join("output");
     for archive in archives {
         let mut success = false;
-        for password in rule
-            .passwords
-            .iter()
-            .map(String::as_str)
-            .chain(std::iter::once(""))
-        {
+        for password in rule.password_candidates() {
             // Failed attempts may leave partial files. Never mix them with good output.
             let attempt = tempdir_in(root)?;
             let mut command = Command::new(engine);
@@ -99,7 +97,7 @@ fn unpack(engine: &Path, root: &Path, inputs: &[PathBuf], rule: &Rule) -> Result
             }
             let status = command
                 .arg("--")
-                .arg(&archive)
+                .arg(archive)
                 .current_dir(attempt.path())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -111,7 +109,7 @@ fn unpack(engine: &Path, root: &Path, inputs: &[PathBuf], rule: &Rule) -> Result
                 if !output.exists() {
                     fs::rename(attempt.path(), &output)?;
                 } else {
-                    copy_selected(attempt.path(), &output, &[], &[])?;
+                    copy_selected(attempt.path(), &output, None)?;
                 }
                 success = true;
                 break;
@@ -126,15 +124,19 @@ fn unpack(engine: &Path, root: &Path, inputs: &[PathBuf], rule: &Rule) -> Result
     Ok(output)
 }
 
-fn copy_selected(source: &Path, dest: &Path, include: &[String], exclude: &[String]) -> Result<()> {
-    let include = filters(include)?;
-    let exclude = filters(exclude)?;
+fn copy_selected(
+    source: &Path,
+    dest: &Path,
+    filter: Option<(FilterMode, regex::bytes::RegexSet)>,
+) -> Result<()> {
     let mut count = 0;
     for entry in WalkDir::new(source).min_depth(1) {
         let entry = entry?;
         let relative = entry.path().strip_prefix(source)?;
-        let matches = |set: &regex::bytes::RegexSet| {
-            relative
+        if let Some((mode, set)) = &filter
+            && !set.is_empty()
+        {
+            let matched = relative
                 .ancestors()
                 .filter(|p| !p.as_os_str().is_empty())
                 .any(|p| {
@@ -142,11 +144,16 @@ fn copy_selected(source: &Path, dest: &Path, include: &[String], exclude: &[Stri
                     #[cfg(windows)]
                     let path = path.replace('\\', "/");
                     set.is_match(path.as_bytes())
+                        || set.is_match(format!("/{path}").as_bytes())
                         || set.is_match(p.file_name().unwrap().as_encoded_bytes())
-                })
-        };
-        if (!include.is_empty() && !matches(&include)) || matches(&exclude) {
-            continue;
+                });
+            let keep = match mode {
+                FilterMode::Include => matched,
+                FilterMode::Exclude => !matched,
+            };
+            if !keep {
+                continue;
+            }
         }
         let target = dest.join(relative);
         if entry.file_type().is_dir() {
@@ -170,33 +177,61 @@ fn copy_selected(source: &Path, dest: &Path, include: &[String], exclude: &[Stri
     Ok(())
 }
 
+fn output_paths(first: &Path, extracted: &Path, rule: &Rule) -> Result<(PathBuf, PathBuf)> {
+    let name = first
+        .file_name()
+        .unwrap()
+        .to_str()
+        .context("Non-UTF-8 filename")?;
+    let mut base = rule.archive.base_name(name);
+    if base == name || base.is_empty() {
+        base = first.file_stem().unwrap().to_str().unwrap();
+    }
+    valid_name(base)?;
+    let parent = first.parent().unwrap();
+    // Unwrap exactly one enclosing folder, before filters change the file layout.
+    let mut entries = fs::read_dir(extracted)?;
+    if let Some(entry) = entries.next().transpose()?
+        && entry.file_type()?.is_dir()
+        && entries.next().transpose()?.is_none()
+    {
+        let mut folder = std::ffi::OsString::from(format!("{base}_"));
+        folder.push(entry.file_name());
+        return Ok((entry.path(), parent.join(folder)));
+    }
+    let dest = if base == name {
+        // An extensionless download already occupies the exact folder name.
+        parent.join(format!("{name} (extracted)"))
+    } else {
+        parent.join(base)
+    };
+    Ok((extracted.to_owned(), dest))
+}
+
 pub fn run(
     source: &Path,
     engine: &Path,
     rule: &Rule,
     progress: impl Fn(String) -> Result<()>,
-) -> Result<PathBuf> {
+) -> Result<Option<PathBuf>> {
     let original = source.symlink_metadata()?;
-    let sources = volumes::sources(source, rule.auto_rename)?;
-    // Notifications for different parts share the same destination.
+    let Some(sources) = volumes::sources(source, engine, rule)? else {
+        return Ok(None);
+    };
+    let mode = rule
+        .filter_mode
+        .context("Choose Include or Exclude in Clear up before extracting")?;
+    let patterns = filters(rule.filter_patterns(mode))?;
     let parent = source.parent().unwrap();
-    let dest = parent.join(format!(
-        "{}.extracted",
-        sources[0].file_name().unwrap().to_string_lossy()
-    ));
-    ensure!(
-        !dest.try_exists()?,
-        "Output already exists: {}",
-        dest.display()
-    );
     let workspace = Builder::new().prefix("job-").tempdir_in("cache")?;
     let root = workspace.path().canonicalize()?;
     let mut current = root.join("input");
     fs::create_dir(&current)?;
-    for file in sources {
-        fs::copy(&file, current.join(file.file_name().unwrap()))?;
+    for file in &sources.paths {
+        fs::copy(file, current.join(file.file_name().unwrap()))?;
     }
     prepare(&current, &rule.before, 0, rule).context("Before extraction")?;
+    let mut last_layer = 0;
     for layer in 1..=rule.layers {
         if layer > 1 && rule.stop(layer, &files(&current)?)? {
             break;
@@ -206,12 +241,32 @@ pub fn run(
         fs::create_dir(&folder)?;
         prepare(&current, &rule.each, layer, rule)
             .with_context(|| format!("Preparing layer {layer}"))?;
-        current = unpack(engine, &folder, &files(&current)?, rule)
-            .with_context(|| format!("Layer {layer}"))?;
+        let archives = volumes::archives(&files(&current)?, rule.archive)?;
+        if layer == 1
+            && sources.list_after_rename
+            && !volumes::list_complete(engine, &archives[0], rule)?
+        {
+            return Ok(None);
+        }
+        current =
+            unpack(engine, &folder, &archives, rule).with_context(|| format!("Layer {layer}"))?;
+        last_layer = layer;
     }
+    // Notifications for different parts share the same destination.
+    let (output, dest) = output_paths(&sources.paths[0], &current, rule)?;
+    ensure!(
+        !dest.try_exists()?,
+        "Output already exists: {}",
+        dest.display()
+    );
     progress("Saving selected files".into())?;
     let staging = Builder::new().prefix(".flux-").tempdir_in(parent)?;
-    copy_selected(&current, staging.path(), &rule.include, &rule.exclude)?;
+    copy_selected(&output, staging.path(), Some((mode, patterns)))?;
+    if !rule.cleanup_commands.is_empty() {
+        progress("Running Clear up commands".into())?;
+        run_commands(staging.path(), &rule.cleanup_commands, last_layer).context("Clear up")?;
+        files(staging.path()).context("Checking Clear up output")?;
+    }
     ensure!(
         !dest.try_exists()?,
         "Output already exists: {}",
@@ -231,5 +286,5 @@ pub fn run(
         );
         fs::remove_file(source).context("Output saved but could not delete original")?;
     }
-    Ok(dest)
+    Ok(Some(dest))
 }

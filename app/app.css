@@ -55,11 +55,11 @@ small {
     min-width: 0;
 }
 .mark {
-    color: var(--accent);
     flex-shrink: 0;
 }
 .shell,
 .fields,
+.rules,
 .feed,
 .empty,
 .quiet,
@@ -91,7 +91,7 @@ small {
 .panels {
     --card-width: 318px;
     --card-gap: 18px;
-    --rules-inset: 4px;
+    --rules-inset: 18px;
     --feed-min: clamp(233px, 28vw, 388px);
     --feed-max: min(33vw, 388px);
     --feed-width: var(--feed-min);
@@ -116,28 +116,32 @@ small {
         --feed-width: clamp(var(--feed-min), var(--room) - var(--cards-width), var(--feed-max));
     }
 }
-main,
+.cards,
 .log {
     overflow: auto;
     scrollbar-width: thin;
 }
-main {
-    display: flex;
-    flex-direction: column;
+.rules {
     min-width: 0;
-    padding: 4px var(--rules-inset) 0;
+    min-height: 0;
+    padding: 13px var(--rules-inset) 12px;
 }
 .heading {
-    margin-bottom: 10px;
-    min-height: 38px;
+    margin: 0 4px 7px;
+    min-height: 42px;
+}
+.rules > small {
+    margin-inline: 4px;
 }
 .cards {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-width)), 1fr));
     gap: var(--card-gap);
-    margin: 18px 0 28px;
+    margin-top: 18px;
+    padding-bottom: 6px;
 }
-.rule {
+.rule.MuiPaper-root {
+    border-radius: 14px;
     padding: 20px 20px 10px;
 }
 .rule.off > :not(.actions) {
@@ -187,7 +191,9 @@ main {
     justify-content: center;
 }
 .empty {
-    flex: 1 0 auto;
+    flex: 1 1 auto;
+    overflow: auto;
+    justify-content: safe center;
     padding: 40px 25px;
     gap: 12px;
 }
@@ -230,11 +236,16 @@ main {
     background: var(--accent);
     color: #192929;
 }
-@container (max-width: 290px) {
+@container (max-width: 345px) {
     .filters {
         display: grid;
         grid-template-columns: 1fr 1fr;
     }
+    .filters > :first-child {
+        grid-column: 1 / -1;
+    }
+}
+@container (max-width: 290px) {
     .event .row {
         flex-wrap: wrap;
         gap: 2px 8px;
@@ -522,9 +533,11 @@ main {
         display: flex;
         flex-direction: column;
     }
-    main {
+    .rules {
         flex: 1 0 auto;
-        padding: 10px 2px;
+        padding: 8px 12px 12px;
+    }
+    .cards {
         overflow: visible;
     }
     .feed {

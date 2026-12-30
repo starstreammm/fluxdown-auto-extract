@@ -19,8 +19,10 @@ export type Rule = {
     matchAll: boolean;
     breakOnMatch: boolean;
     passwords: string[];
+    filterMode: "include" | "exclude" | null;
     include: string[];
     exclude: string[];
+    cleanupCommands: string[];
     deleteOriginal: boolean;
 };
 
@@ -37,8 +39,10 @@ export const newRule = (): Rule => ({
     matchAll: true,
     breakOnMatch: true,
     passwords: [],
+    filterMode: "exclude",
     include: [],
     exclude: [],
+    cleanupCommands: [],
     deleteOriginal: false,
 });
 
@@ -54,7 +58,7 @@ export type Settings = { config: Config; header: string; value: string; engines:
 export type TaskEvent = {
     id: number;
     created: number;
-    status: "running" | "completed" | "failed";
+    status: "running" | "completed" | "skipped" | "failed";
     filename: string;
     rule: string;
     detail: string;

@@ -4,12 +4,13 @@ import Paper from "@mui/material/Paper";
 import ButtonBase from "@mui/material/ButtonBase";
 import History from "@mui/icons-material/HistoryRounded";
 import Success from "@mui/icons-material/CheckCircleRounded";
+import Skipped from "@mui/icons-material/SkipNextRounded";
 import Failed from "@mui/icons-material/ErrorRounded";
 import Running from "@mui/icons-material/PendingRounded";
 import { request, type TaskEvent } from "./model";
 
-const filters = ["All", "Running", "Completed", "Failed"];
-const icons = { completed: Success, failed: Failed, running: Running };
+const filters = ["All", "Running", "Completed", "Skipped", "Failed"];
+const icons = { completed: Success, failed: Failed, running: Running, skipped: Skipped };
 
 export default function Events() {
     const [filter, setFilter] = useState("All");

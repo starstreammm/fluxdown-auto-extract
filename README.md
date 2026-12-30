@@ -11,29 +11,42 @@ Use a current stable Rust toolchain, a C compiler for bundled SQLite, Node.js 22
 ```sh
 npm ci
 npm run release
-./target/release/fluxdown-auto-extract
+./target/release/fluxdown-auto-extract --host-only
 ```
 
-Only the executable and 7-Zip are needed at runtime. Start the executable in a writable directory. It uses `./cache/fluxdown.sqlite3` for configuration and event history, and `./cache/extract.log` for progress and errors. For development, run `cargo run` and `npm run dev` in separate terminals; Vite proxies the API.
+By default, the server listens on **all IPv4 interfaces** (`0.0.0.0:38890`). The example uses `--host-only` to listen only on `127.0.0.1`. Set the port with `-p 8080` or `--port 8080`; either works with `--host-only`.
+
+**Restrict access to trusted users.** Anyone who can reach the dashboard or settings API can read passwords and configure shell commands without logging in. Use `--host-only` or restrict access with a firewall.
+
+Only the executable and 7-Zip are needed at runtime. Start the executable in a writable directory. It uses `./cache/fluxdown.sqlite3` for configuration and event history, and `./cache/extract.log` for progress and errors. For development, run `cargo run -- --host-only` and `npm run dev` in separate terminals; Vite proxies the API to the default port.
 
 ## Connect FluxDown
 
-1. Open <http://127.0.0.1:38890>. Choose **Automatic** (prefer `7zz`, then `7z`) or pin an executable. Add path mappings if FluxDown and the extractor see the same storage under different paths.
+1. Open <http://127.0.0.1:38890>, substituting the server's IPv4 address and chosen port as needed. Choose **Automatic** (prefer `7zz`, then `7z`) or pin an executable. Add path mappings if FluxDown and the extractor see the same storage under different paths.
 2. In **Connect FluxDown**, **Host** defaults to the browser's host and port. Change it if FluxDown needs a different address (include https:// for an HTTPS proxy). This changes the displayed URL, not the listening address.
 3. In FluxDown → **Self-hosted webhooks**, add a **Custom** endpoint for **task.completed**. Copy the **Webhook URL**, allowing HTTP only for localhost. Add **Header** and **Value** as a custom header pair. Leave the signing secret and body template blank.
-4. Create a rule. For example, choose **7z** and enter `^1111$` to match `1111.7z` and `1111.7z.001`. Keep all volumes together. If they download separately, deliver the event again once all parts exist.
+4. Create a rule. For example, choose **7z** and enter `^1111$` to match `1111.7z` or any numbered part such as `1111.7z.002`. Keep all volumes together. A completion notification for any part can trigger extraction.
 
 Treat the header value like a password. Unlike a per-request signature, it is reusable and does not expire. Existing endpoints without the custom header can still use [FluxDown's signed envelope](https://github.com/zerx-lab/FluxDown/blob/main/native/engine/src/webhook.rs) with a five-minute clock tolerance. The receiver ignores unrelated events, unmatched filenames, and task IDs already running or completed. Matched tasks queue in the background. The worker checks the mapped `task.saveDir`, a single regular `task.fileName` (not a link), and the byte count when known. A successful webhook response acknowledges receipt, not extraction. Check **Events** for the result.
 
-The server listens on loopback. For a remote FluxDown instance, forward only the webhook path over a trusted HTTPS reverse proxy, setting the upstream Host to `127.0.0.1:38890`. **Do not expose the dashboard or settings API**: they are intended for a trusted local user, can configure shell commands, and contain passwords. Passwords are stored in SQLite without encryption and may be visible in the 7-Zip process arguments. Protect the cache and run without elevated privileges.
+For a remote FluxDown instance, use `--host-only` and forward only the webhook path over a trusted HTTPS reverse proxy on the same machine. Set the upstream Host to `127.0.0.1:38890`, adjusting the port if needed. Passwords are stored in SQLite without encryption and may be visible in the 7-Zip process arguments. Protect the cache and run without elevated privileges.
 
 ## Rules
 
-- **Match:** the first enabled rule with any matching [Rust regex](https://docs.rs/regex/latest/regex/#syntax) wins, in card order. A recognized suffix for the selected archive type is removed before matching, including volume markers. For a 7z rule, `1111.7z.001` becomes `1111`, but `11111.8z` stays `11111.8z`. Review older patterns that explicitly matched extensions. Saved literal patterns are escaped and saved glob filters are translated to regex.
+- **Match:** the first enabled rule with any matching [Rust regex](https://docs.rs/regex/latest/regex/#syntax) wins, in card order. For a 7z rule, `1111.7z` and `1111.7z.001` through `1111.7z.999` are matched only as `1111`. Other names, such as `1111.8z` or `1111.7z.tmp`, are matched in full. RAR and ZIP rules remove their own recognized suffixes and volume markers. Saved literal patterns are escaped and saved glob filters are translated to regex.
+- **Split downloads:** the worker finds the first volume and checks for numbering gaps. It compares the available bytes with the size in the 7z header or uses the configured 7-Zip executable’s list command to detect missing volumes. Incomplete sets appear as **Skipped**. The next matching notification checks again, even for a previously skipped task ID. There is no polling.
 - **Path mapping:** match the beginning of the save directory, including its trailing separator. For example, replace `/downloads/` with `/Volumes/NAS/`. Longest first uses the longest actual match, with ties resolved by card order. Manual uses the first match. Regex replacements support `$1` and `${name}`.
 - **Before extraction:** apply all filename prefix replacements in order to temporary copies, then run the shell commands from top to bottom. Each line runs in a separate shell in the working directory with `FLUX_LAYER=0` before extraction or the one-based layer number during the loop. A nonzero exit stops the sequence and fails the task.
 - **Loop:** choose 1–64 layers. Before each layer after the first, evaluate the next layer number and the previous output's recursive file count and basenames. “Contain” means at least one basename contains the text; “not contain” means none do. Combine conditions with AND/OR. A break preserves that output without further renaming. With no conditions the loop runs to the configured limit.
 - **Each layer:** run ordered renames, optional volume normalization and shell commands, then extract. Auto-rename handles a single disguised archive and markers such as `name.part02.bin` or `name.002.bin`, producing `name.7z.002`, `name.part02.rar`, or `name.zip.002` according to the rule. Native split archives are opened from the first volume. Each archive tries the password list in order, then no password, in isolated directories.
-- **Clear up:** include and exclude regexes match relative paths, basenames and parent folders. Patterns within each list are joined by OR. Empty includes select everything; excludes win. Results are staged and published beside the download as `<first filename>.extracted`. Existing destinations, links, or no selected files cause failure. Only the notified download is eligible for optional deletion, after publication and a size and modification-time check. Other volumes are not deleted.
+- **Clear up:** choose **Exclude** (default) to skip matches or **Include** to keep only matches. Only the selected list applies. An empty list keeps everything. Older rules with both lists retain their patterns but require you to choose a mode and save before extraction can run.
+
+### Output folders and Clear up
+
+The final layer determines the folder layout before filtering. If the only top-level entry is a folder, its name is appended to the download base name and its contents go directly into that folder. For example, `photos.7z` containing only `compress_file/` produces `photos_compress_file/`, not `photos/compress_file/`. Otherwise, `photos.7z` and `photos.7z.001` both use `photos/`. Extensionless downloads without an enclosing folder use `<filename> (extracted)` to avoid colliding with the original file.
+
+Filters treat the output folder as `/`. Use `file1` or `/file1` for a root file, and `folder1/file3` or `/folder1/file3` for a nested file. A leading slash anchors the regex to the root. Regexes also match basenames and parent folders, so matching a folder selects its entire subtree. Use `$` to anchor the end of a path.
+
+Optional shell commands run in order in the staged output folder after filtering, with `FLUX_LAYER` set to the last extracted layer. A failed command, links, no remaining files or an existing destination prevent publication and deletion of the original. Only the notified download is eligible for optional deletion, after publication and a size and modification-time check. Other volumes are not deleted.
 
 Temporary working directories are released on completion or error. Allow disk space for the staged inputs and extracted layers. Scripts run with the server user's privileges, not inside a sandbox.

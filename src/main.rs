@@ -22,6 +22,7 @@ use sha2::Sha256;
 use std::{
     fs::{self, OpenOptions},
     io::Write,
+    net::{Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -73,7 +74,8 @@ impl App {
                 rule TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL,
                 created INTEGER NOT NULL DEFAULT (unixepoch())
             );
-            CREATE UNIQUE INDEX IF NOT EXISTS accepted_task ON events(task) WHERE status != 'failed';
+            CREATE UNIQUE INDEX IF NOT EXISTS active_task ON events(task) WHERE status IN ('running', 'completed');
+            DROP INDEX IF EXISTS accepted_task;
             UPDATE events SET status='failed', detail='Interrupted by server restart' WHERE status='running';
         ")?;
         db.execute(
@@ -263,7 +265,13 @@ struct Task {
     status: i32,
 }
 
-fn process(app: &App, id: i64, config: &Config, rule: &config::Rule, task: Task) -> Result<String> {
+fn process(
+    app: &App,
+    id: i64,
+    config: &Config,
+    rule: &config::Rule,
+    task: Task,
+) -> Result<Option<String>> {
     valid_name(&task.file_name)?;
     let mut save_dir = task.save_dir;
     if !save_dir.ends_with(['/', '\\']) {
@@ -292,7 +300,7 @@ fn process(app: &App, id: i64, config: &Config, rule: &config::Rule, task: Task)
     let dest = extract::run(&source, &config.engine.path()?, rule, |detail| {
         app.update(id, "running", &detail)
     })?;
-    Ok(format!("Saved to {}", dest.display()))
+    Ok(dest.map(|path| format!("Saved to {}", path.display())))
 }
 
 async fn webhook(
@@ -352,7 +360,12 @@ async fn webhook(
         .context("Extraction worker failed")
         .and_then(|r| r);
         let update = match result {
-            Ok(detail) => app.update(id, "completed", &detail),
+            Ok(Some(detail)) => app.update(id, "completed", &detail),
+            Ok(None) => app.update(
+                id,
+                "skipped",
+                "Incomplete archive. Waiting for another volume notification.",
+            ),
             Err(error) => app.update(id, "failed", &format!("{error:#}")),
         };
         if let Err(error) = update {
@@ -362,13 +375,21 @@ async fn webhook(
     Ok(StatusCode::ACCEPTED)
 }
 
-// Keep the command editor local, including when accessed through a browser.
-async fn local(req: Request, next: Next) -> Response {
-    let host = req
+// Reject arbitrary DNS names to keep the command editor protected from DNS rebinding.
+async fn check_host(State(addr): State<SocketAddr>, req: Request, next: Next) -> Response {
+    let Some(host) = req
         .headers()
         .get(header::HOST)
-        .and_then(|v| v.to_str().ok());
-    if !matches!(host, Some("127.0.0.1:38890" | "localhost:38890")) {
+        .and_then(|v| v.to_str().ok())
+    else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let (host, port) = host.split_once(':').unwrap_or((host, "80"));
+    let allowed = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<Ipv4Addr>()
+            .is_ok_and(|ip| addr.ip().is_unspecified() || addr.ip() == ip);
+    if !allowed || port.parse::<u16>() != Ok(addr.port()) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut response = next.run(req).await;
@@ -383,16 +404,44 @@ async fn local(req: Request, next: Next) -> Response {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:38890").await?;
+    let mut ip = Ipv4Addr::UNSPECIFIED;
+    let mut port = 38890;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let value = match arg.as_str() {
+            "--host-only" => {
+                ip = Ipv4Addr::LOCALHOST;
+                continue;
+            }
+            "-p" | "--port" => args.next().context("Missing port number")?,
+            "-h" | "--help" => {
+                println!("Usage: fluxdown-auto-extract [-p|--port PORT] [--host-only]");
+                println!("Listen on all IPv4 interfaces by default (port 38890).");
+                println!("Use --host-only to listen only on 127.0.0.1.");
+                return Ok(());
+            }
+            _ => arg
+                .strip_prefix("--port=")
+                .with_context(|| format!("Unknown argument: {arg}"))?
+                .to_owned(),
+        };
+        port = value.parse::<u16>().context("Invalid port number")?;
+    }
+
+    let listener = tokio::net::TcpListener::bind((ip, port)).await?;
+    let addr = listener.local_addr()?;
     let router = Router::new()
         .route("/api/settings", get(settings).put(save))
         .route("/api/patterns/validate", post(validate_patterns))
         .route("/api/events", get(events))
         .route("/api/webhook", post(webhook))
         .fallback(asset)
-        .layer(middleware::from_fn(local))
+        .layer(middleware::from_fn_with_state(addr, check_host))
         .with_state(Arc::new(App::open()?));
-    println!("FluxDown Auto Extract: http://127.0.0.1:38890");
+    println!(
+        "FluxDown Auto Extract: http://127.0.0.1:{} (listening on {addr})",
+        addr.port()
+    );
     axum::serve(listener, router).await?;
     Ok(())
 }

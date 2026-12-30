@@ -9,6 +9,7 @@ import IconButton from "@mui/material/IconButton";
 import Paper from "@mui/material/Paper";
 import Switch from "@mui/material/Switch";
 import SettingsIcon from "@mui/icons-material/SettingsOutlined";
+import Match from "@mui/icons-material/ManageSearchRounded";
 import Add from "@mui/icons-material/AddRounded";
 import Edit from "@mui/icons-material/EditOutlined";
 import Delete from "@mui/icons-material/DeleteOutlineRounded";
@@ -47,19 +48,19 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
 }
 
 // A non-overlay scrollbar can otherwise push the last reserved card onto a new row.
-function measureScrollbar(main: HTMLElement | null) {
-    if (!main) return;
+function measureScrollbar(cards: HTMLDivElement | null) {
+    if (!cards) return;
     const observer = new ResizeObserver(() => {
-        const width = main.offsetWidth - main.clientWidth;
-        main.parentElement?.style.setProperty("--rules-scrollbar", `${width}px`);
+        const width = cards.offsetWidth - cards.clientWidth;
+        cards.closest<HTMLElement>(".panels")?.style.setProperty("--rules-scrollbar", `${width}px`);
     });
-    observer.observe(main);
+    observer.observe(cards);
     return () => observer.disconnect();
 }
 
 function EmptyRules({ create }: { create: () => void }) {
     return (
-        <Paper className="island empty">
+        <div className="empty">
             <svg
                 className="boxArt"
                 width="172"
@@ -116,7 +117,7 @@ function EmptyRules({ create }: { create: () => void }) {
             <Button variant="contained" startIcon={<Add />} onClick={create}>
                 New rule
             </Button>
-        </Paper>
+        </div>
     );
 }
 
@@ -174,9 +175,12 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                     "--rule-count": rules.length,
                 })}
             >
-                <main ref={measureScrollbar}>
+                <Paper component="main" className="island rules">
                     <div className="row heading">
-                        <h2 className="grow">Match rules</h2>
+                        <h2 className="row grow">
+                            <Match />
+                            Match rules
+                        </h2>
                         {rules.length > 0 && (
                             <Button
                                 variant="contained"
@@ -194,12 +198,13 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                     ) : (
                         <>
                             <small>The first enabled rule that matches runs.</small>
-                            <div className="cards">
+                            <div className="cards" ref={measureScrollbar}>
                                 {rules.map((rule, i) => (
                                     <Paper
                                         component="article"
                                         key={i}
-                                        className={"island rule " + (rule.enabled ? "" : "off")}
+                                        variant="outlined"
+                                        className={"rule " + (rule.enabled ? "" : "off")}
                                     >
                                         <div className="row">
                                             <span className="format">{rule.archive}</span>
@@ -222,6 +227,12 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                                         </div>
                                         <small>Regular expression</small>
                                         <code>{rule.patterns.join("\nor\n")}</code>
+                                        {rule.filterMode === null && (
+                                            <Alert severity="warning">
+                                                Edit Clear up and choose Include or Exclude before
+                                                extraction can run.
+                                            </Alert>
+                                        )}
                                         <div className="row info">
                                             <Layers fontSize="small" />
                                             {rule.layers} {rule.layers === 1 ? "layer" : "layers"}
@@ -265,7 +276,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                             </div>
                         </>
                     )}
-                </main>
+                </Paper>
                 <Events />
             </Box>
             {dialog === "settings" && <SettingsDialog {...controls} data={data} save={save} />}

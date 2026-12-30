@@ -111,7 +111,18 @@ impl Config {
                 }
             }
         }
-        Ok(serde_json::from_value(config)?)
+        let mut config: Self = serde_json::from_value(config)?;
+        for rule in &mut config.rules {
+            if rule.filter_mode.is_none() {
+                // A legacy rule with both lists needs an explicit choice.
+                rule.filter_mode = match (rule.include.is_empty(), rule.exclude.is_empty()) {
+                    (true, _) => Some(FilterMode::Exclude),
+                    (false, true) => Some(FilterMode::Include),
+                    (false, false) => None,
+                };
+            }
+        }
+        Ok(config)
     }
 
     pub fn translate(&self, path: &str) -> Result<PathBuf> {
@@ -146,13 +157,19 @@ impl Config {
             );
             RegexSet::new(&rule.patterns)?;
             ensure!((1..=64).contains(&rule.layers), "Choose 1–64 layers");
+            for command in rule
+                .before
+                .commands
+                .iter()
+                .chain(&rule.each.commands)
+                .chain(&rule.cleanup_commands)
+            {
+                ensure!(
+                    !command.trim().is_empty() && !command.contains(['\r', '\n', '\0']),
+                    "Enter one command per field"
+                );
+            }
             for step in [&rule.before, &rule.each] {
-                for command in &step.commands {
-                    ensure!(
-                        !command.trim().is_empty() && !command.contains(['\r', '\n', '\0']),
-                        "Enter one command per field"
-                    );
-                }
                 for rename in &step.renames {
                     rename.apply("")?;
                 }
@@ -164,8 +181,14 @@ impl Config {
                 !rule.passwords.iter().any(|p| p.contains('\0')),
                 "Invalid password"
             );
-            filters(&rule.include)?;
-            filters(&rule.exclude)?;
+            if let Some(mode) = rule.filter_mode {
+                filters(rule.filter_patterns(mode))?;
+            } else {
+                ensure!(
+                    !rule.include.is_empty() && !rule.exclude.is_empty(),
+                    "Choose Include or Exclude in Clear up"
+                );
+            }
         }
         Ok(())
     }
@@ -186,9 +209,19 @@ pub struct Rule {
     match_all: bool,
     break_on_match: bool,
     pub passwords: Vec<String>,
-    pub include: Vec<String>,
-    pub exclude: Vec<String>,
+    pub filter_mode: Option<FilterMode>,
+    include: Vec<String>,
+    exclude: Vec<String>,
+    #[serde(default)]
+    pub cleanup_commands: Vec<String>,
     pub delete_original: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum FilterMode {
+    Include,
+    Exclude,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
@@ -202,9 +235,10 @@ pub enum Archive {
 }
 
 impl Archive {
-    fn match_name(self, name: &str) -> &str {
-        static SEVEN: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?i)\.7z(?:\.[0-9]{3})?\z").unwrap());
+    pub fn base_name(self, name: &str) -> &str {
+        static SEVEN: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)\.7z(?:\.(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2}))?\z").unwrap()
+        });
         static RAR: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?i)(?:[._ -]part[._ -]?[0-9]+)?\.rar(?:\.[0-9]{3})?\z|\.r[0-9]{2,}\z")
                 .unwrap()
@@ -229,8 +263,22 @@ impl Archive {
 }
 
 impl Rule {
+    pub fn password_candidates(&self) -> impl Iterator<Item = &str> {
+        self.passwords
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(""))
+    }
+
+    pub fn filter_patterns(&self, mode: FilterMode) -> &[String] {
+        match mode {
+            FilterMode::Include => &self.include,
+            FilterMode::Exclude => &self.exclude,
+        }
+    }
+
     pub fn matches(&self, name: &str) -> Result<bool> {
-        Ok(self.enabled && RegexSet::new(&self.patterns)?.is_match(self.archive.match_name(name)))
+        Ok(self.enabled && RegexSet::new(&self.patterns)?.is_match(self.archive.base_name(name)))
     }
 
     pub fn stop(&self, layer: usize, files: &[PathBuf]) -> Result<bool> {
@@ -316,7 +364,15 @@ pub fn filters(patterns: &[String]) -> Result<regex::bytes::RegexSet> {
         !patterns.iter().any(String::is_empty),
         "Enter a filter pattern"
     );
-    Ok(regex::bytes::RegexSet::new(patterns)?)
+    // A leading slash refers to the output root, not a separator at any depth.
+    let expressions = patterns.iter().map(|pattern| {
+        if pattern.starts_with('/') {
+            format!(r"\A{pattern}")
+        } else {
+            pattern.clone()
+        }
+    });
+    Ok(regex::bytes::RegexSet::new(expressions)?)
 }
 
 pub fn valid_name(name: &str) -> Result<()> {
