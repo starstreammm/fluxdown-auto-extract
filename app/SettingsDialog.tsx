@@ -141,7 +141,8 @@ export default function SettingsDialog({
                         <small>
                             In Self-hosted webhooks, add a Custom endpoint for <b>task.completed</b>
                             . Add the header below and leave the signing secret and body template
-                            blank. Use HTTPS outside localhost.
+                            blank. Use HTTPS outside localhost. Choose <b>Send Test</b> in FluxDown
+                            to confirm the connection here.
                         </small>
                         <TextField
                             size="small"

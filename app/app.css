@@ -92,14 +92,17 @@ small {
     --card-width: 318px;
     --card-gap: 18px;
     --rules-inset: 18px;
-    --feed-min: clamp(233px, 28vw, 388px);
-    --feed-max: min(33vw, 388px);
+    --feed-min: clamp(22rem, 30vw, 26rem);
+    --feed-max: min(33vw, 26rem);
     --feed-width: var(--feed-min);
     display: grid;
     gap: var(--panel-gap);
-    grid-template-columns: minmax(0, 1fr) var(--feed-width);
+    grid-template-columns: minmax(0, 1fr);
     flex: 1;
     min-height: 0;
+}
+.panels:has(> .feed) {
+    grid-template-columns: minmax(0, 1fr) var(--feed-width);
 }
 @supports (width: round(down, 10px, 1px)) {
     .panels:has(.cards) {
@@ -141,8 +144,32 @@ small {
     padding-bottom: 6px;
 }
 .rule.MuiPaper-root {
+    position: relative;
     border-radius: 14px;
-    padding: 20px 20px 10px;
+    padding: 28px 20px 10px;
+}
+.ruleIndex {
+    position: absolute;
+    top: 0;
+    left: 0;
+    padding: 3px 10px;
+    border-radius: 13px 0 10px;
+    background: var(--tint);
+    color: var(--ink);
+    font-size: 0.75rem;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+}
+.rule[data-sortable="true"] {
+    cursor: grab;
+    user-select: none;
+}
+.rule[data-sortable="true"]:active {
+    cursor: grabbing;
+}
+.rule:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: -2px;
 }
 .rule.off > :not(.actions) {
     opacity: 0.62;
@@ -213,11 +240,16 @@ small {
     padding: 22px 18px 12px;
     min-height: 0;
 }
+.feed.MuiDrawer-paper {
+    width: min(100%, 26rem);
+}
 .feed h2 {
     margin: 0 4px 16px;
 }
 .filters {
     display: flex;
+    flex-shrink: 0;
+    overflow-x: auto;
     gap: 2px;
     background: var(--mui-palette-action-hover);
     padding: 4px;
@@ -225,7 +257,8 @@ small {
     margin-bottom: 10px;
 }
 .filters .MuiButtonBase-root {
-    flex: 1;
+    flex: 1 0 auto;
+    white-space: nowrap;
     padding: 7px 5px;
     border-radius: 9px;
     font-weight: 550;
@@ -235,15 +268,6 @@ small {
 .filters .MuiButtonBase-root[aria-pressed="true"] {
     background: var(--accent);
     color: #192929;
-}
-@container (max-width: 345px) {
-    .filters {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-    }
-    .filters > :first-child {
-        grid-column: 1 / -1;
-    }
 }
 @container (max-width: 290px) {
     .event .row {
@@ -541,8 +565,6 @@ small {
         overflow: visible;
     }
     .feed {
-        min-height: 325px;
-        max-height: 75dvh;
         padding: 16px 12px;
     }
     .empty {
@@ -552,7 +574,7 @@ small {
 }
 @media (max-width: 620px) {
     .top {
-        gap: 10px;
+        gap: 2px;
         padding: 12px;
     }
     h1,
@@ -621,5 +643,10 @@ small {
     .filters .MuiButtonBase-root {
         font-size: 0.75rem;
         padding-inline: 2px;
+    }
+}
+@media (max-width: 380px) {
+    .top .mark {
+        display: none;
     }
 }

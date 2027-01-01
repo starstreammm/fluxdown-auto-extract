@@ -1,2 +1,5 @@
-- Fixed `403 Forbidden` responses when a reverse proxy forwards a different hostname or port. By default, the server now accepts any HTTP `Host` header. Use `--host-only` to keep localhost and port checks, and restrict dashboard access to trusted users.
-- Added `--version` to print the installed version and exit without starting the server.
+- Browse server folders to run saved rules on existing files or choose a path mapping. Folder runs queue each split archive once per matching rule.
+- Drag numbered rule cards to change priority, or import and export individual rules as JSON. Exported rules include saved passwords in plain text.
+- The dashboard now confirms FluxDown’s **Send Test** without running rules. On smaller screens, **Events** opens in a side panel.
+- Split archives now rely on 7-Zip’s list command for readiness. Incomplete sets skip before creating a working folder or running commands. A ready set with no identifiable first volume reports an error.
+- Extraction now uses a temporary folder beside the archive and removes it on success or failure. Output files move first; fallback copies transfer contents without copying permissions.

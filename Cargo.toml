@@ -1,11 +1,12 @@
 [package]
 name = "fluxdown-auto-extract"
-version = "0.1.0-rc6"
+version = "0.1.0-rc7"
 edition = "2024"
 
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+futures-util = { version = "0.3", default-features = false }
 globset = "0.4"
 hex = "0.4"
 hmac = "0.12"

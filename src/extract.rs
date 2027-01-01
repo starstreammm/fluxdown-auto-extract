@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -109,7 +109,7 @@ fn unpack(engine: &Path, root: &Path, archives: &[PathBuf], rule: &Rule) -> Resu
                 if !output.exists() {
                     fs::rename(attempt.path(), &output)?;
                 } else {
-                    copy_selected(attempt.path(), &output, None)?;
+                    move_selected(attempt.path(), &output, None)?;
                 }
                 success = true;
                 break;
@@ -124,7 +124,14 @@ fn unpack(engine: &Path, root: &Path, archives: &[PathBuf], rule: &Rule) -> Resu
     Ok(output)
 }
 
-fn copy_selected(
+fn copy_contents(source: &Path, target: &Path) -> io::Result<()> {
+    let mut input = fs::File::open(source)?;
+    let mut output = fs::File::create_new(target)?;
+    io::copy(&mut input, &mut output)?;
+    Ok(())
+}
+
+fn move_selected(
     source: &Path,
     dest: &Path,
     filter: Option<(FilterMode, regex::bytes::RegexSet)>,
@@ -170,7 +177,12 @@ fn copy_selected(
             "Duplicate output: {}",
             relative.display()
         );
-        fs::copy(entry.path(), target)?;
+        if let Err(error) = fs::rename(entry.path(), &target) {
+            // Both trees are temporary; workspace cleanup removes the source after a copy.
+            copy_contents(entry.path(), &target).with_context(|| {
+                format!("Could not move {} ({error}) or copy it", relative.display())
+            })?;
+        }
         count += 1;
     }
     ensure!(count > 0, "No output files match the filters");
@@ -218,17 +230,51 @@ pub fn run(
     let Some(sources) = volumes::sources(source, engine, rule)? else {
         return Ok(None);
     };
+    let mut builder = Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let workspace = builder
+        .prefix(".flux-")
+        .tempdir_in(source.parent().unwrap())?;
+    let result = extract(workspace.path(), &sources, engine, rule, progress);
+    if let Err(error) = workspace.close() {
+        return match result {
+            Err(cause) => Err(cause.context(format!("Temporary cleanup failed: {error}"))),
+            Ok(_) => Err(error).context("Output saved but temporary cleanup failed"),
+        };
+    }
+    let dest = result?;
+    if rule.delete_original {
+        let now = source.symlink_metadata()?;
+        ensure!(
+            now.is_file()
+                && original.len() == now.len()
+                && original.modified()? == now.modified()?,
+            "Output saved, but the original changed; not deleted"
+        );
+        fs::remove_file(source).context("Output saved but could not delete original")?;
+    }
+    Ok(Some(dest))
+}
+
+fn extract(
+    root: &Path,
+    sources: &[PathBuf],
+    engine: &Path,
+    rule: &Rule,
+    progress: impl Fn(String) -> Result<()>,
+) -> Result<PathBuf> {
     let mode = rule
         .filter_mode
         .context("Choose Include or Exclude in Clear up before extracting")?;
     let patterns = filters(rule.filter_patterns(mode))?;
-    let parent = source.parent().unwrap();
-    let workspace = Builder::new().prefix("job-").tempdir_in("cache")?;
-    let root = workspace.path().canonicalize()?;
     let mut current = root.join("input");
     fs::create_dir(&current)?;
-    for file in &sources.paths {
-        fs::copy(file, current.join(file.file_name().unwrap()))?;
+    for file in sources {
+        copy_contents(file, &current.join(file.file_name().unwrap()))?;
     }
     prepare(&current, &rule.before, 0, rule).context("Before extraction")?;
     let mut last_layer = 0;
@@ -242,49 +288,31 @@ pub fn run(
         prepare(&current, &rule.each, layer, rule)
             .with_context(|| format!("Preparing layer {layer}"))?;
         let archives = volumes::archives(&files(&current)?, rule.archive)?;
-        if layer == 1
-            && sources.list_after_rename
-            && !volumes::list_complete(engine, &archives[0], rule)?
-        {
-            return Ok(None);
-        }
         current =
             unpack(engine, &folder, &archives, rule).with_context(|| format!("Layer {layer}"))?;
         last_layer = layer;
     }
     // Notifications for different parts share the same destination.
-    let (output, dest) = output_paths(&sources.paths[0], &current, rule)?;
+    let (output, dest) = output_paths(&sources[0], &current, rule)?;
     ensure!(
         !dest.try_exists()?,
         "Output already exists: {}",
         dest.display()
     );
     progress("Saving selected files".into())?;
-    let staging = Builder::new().prefix(".flux-").tempdir_in(parent)?;
-    copy_selected(&output, staging.path(), Some((mode, patterns)))?;
+    let staging = root.join("selected");
+    fs::create_dir(&staging)?;
+    move_selected(&output, &staging, Some((mode, patterns)))?;
     if !rule.cleanup_commands.is_empty() {
         progress("Running Clear up commands".into())?;
-        run_commands(staging.path(), &rule.cleanup_commands, last_layer).context("Clear up")?;
-        files(staging.path()).context("Checking Clear up output")?;
+        run_commands(&staging, &rule.cleanup_commands, last_layer).context("Clear up")?;
+        files(&staging).context("Checking Clear up output")?;
     }
     ensure!(
         !dest.try_exists()?,
         "Output already exists: {}",
         dest.display()
     );
-    fs::rename(staging.path(), &dest)?;
-    workspace
-        .close()
-        .context("Output saved but temporary cleanup failed")?;
-    if rule.delete_original {
-        let now = source.symlink_metadata()?;
-        ensure!(
-            now.is_file()
-                && original.len() == now.len()
-                && original.modified()? == now.modified()?,
-            "Output saved, but the original changed; not deleted"
-        );
-        fs::remove_file(source).context("Output saved but could not delete original")?;
-    }
-    Ok(Some(dest))
+    fs::rename(&staging, &dest)?;
+    Ok(dest)
 }

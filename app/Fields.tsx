@@ -1,5 +1,7 @@
+import { useState } from "react";
 import Button from "@mui/material/Button";
 import IconButton from "@mui/material/IconButton";
+import InputAdornment from "@mui/material/InputAdornment";
 import MenuItem from "@mui/material/MenuItem";
 import TextField from "@mui/material/TextField";
 import Switch from "@mui/material/Switch";
@@ -8,6 +10,8 @@ import Up from "@mui/icons-material/ArrowUpwardRounded";
 import Down from "@mui/icons-material/ArrowDownwardRounded";
 import Remove from "@mui/icons-material/RemoveCircleOutlineRounded";
 import Add from "@mui/icons-material/AddRounded";
+import Folder from "@mui/icons-material/FolderOutlined";
+import FolderDialog from "./FolderDialog";
 import { move, type Replacement } from "./model";
 
 export function Toggle({
@@ -67,6 +71,7 @@ export function Replacements({
     change: (rows: Replacement[]) => void;
     paths?: boolean;
 }) {
+    const [browsing, setBrowsing] = useState<number | null>(null);
     const update = (i: number, patch: Partial<Replacement>) =>
         change(rows.map((row, j) => (j === i ? { ...row, ...patch } : row)));
     return (
@@ -96,6 +101,22 @@ export function Replacements({
                         value={row.replace}
                         placeholder={paths ? "/Volumes/NAS/" : "new-"}
                         onChange={(e) => update(i, { replace: e.target.value })}
+                        slotProps={{
+                            input: {
+                                endAdornment: paths && (
+                                    <InputAdornment position="end">
+                                        <IconButton
+                                            edge="end"
+                                            size="small"
+                                            aria-label="Browse replacement folder"
+                                            onClick={() => setBrowsing(i)}
+                                        >
+                                            <Folder fontSize="small" />
+                                        </IconButton>
+                                    </InputAdornment>
+                                ),
+                            },
+                        }}
                     />
                     <div className="row">
                         <Order
@@ -114,6 +135,16 @@ export function Replacements({
                     </div>
                 </div>
             ))}
+            {browsing !== null && (
+                <FolderDialog
+                    initial={rows[browsing].replace}
+                    close={() => setBrowsing(null)}
+                    select={(replace) => {
+                        update(browsing, { replace });
+                        setBrowsing(null);
+                    }}
+                />
+            )}
             {rows.some((row) => row.regular) && (
                 <small>Regex matches the start. Use $1 or $&#123;name&#125; for captures.</small>
             )}

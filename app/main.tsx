@@ -1,16 +1,27 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { DragDropProvider, type DragEndEvent } from "@dnd-kit/react";
+import { isSortable, useSortable } from "@dnd-kit/react/sortable";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Dialog from "@mui/material/Dialog";
 import DialogActions from "@mui/material/DialogActions";
+import DialogContent from "@mui/material/DialogContent";
+import DialogContentText from "@mui/material/DialogContentText";
 import DialogTitle from "@mui/material/DialogTitle";
 import IconButton from "@mui/material/IconButton";
 import Paper from "@mui/material/Paper";
+import Snackbar from "@mui/material/Snackbar";
 import Switch from "@mui/material/Switch";
+import useMediaQuery from "@mui/material/useMediaQuery";
 import SettingsIcon from "@mui/icons-material/SettingsOutlined";
+import History from "@mui/icons-material/HistoryRounded";
+import Success from "@mui/icons-material/CheckCircleRounded";
 import Match from "@mui/icons-material/ManageSearchRounded";
 import Add from "@mui/icons-material/AddRounded";
+import Upload from "@mui/icons-material/FileUploadOutlined";
+import Run from "@mui/icons-material/PlayArrowRounded";
+import Download from "@mui/icons-material/FileDownloadOutlined";
 import Edit from "@mui/icons-material/EditOutlined";
 import Delete from "@mui/icons-material/DeleteOutlineRounded";
 import Layers from "@mui/icons-material/LayersOutlined";
@@ -18,9 +29,11 @@ import Key from "@mui/icons-material/KeyRounded";
 import type { Route } from "./+types/main";
 import { islandGap } from "./theme";
 import { Mark, Order } from "./Fields";
-import { move, newRule, request, type Config, type Settings } from "./model";
+import { move, newRule, request, type Config, type Rule, type Settings } from "./model";
+import { exportRule, importRule } from "./ruleFile";
 import SettingsDialog from "./SettingsDialog";
-import Workflow from "./Workflow";
+import FolderDialog from "./FolderDialog";
+import Workflow, { type RuleDraft } from "./Workflow";
 import Events from "./Events";
 
 export async function clientLoader({
@@ -47,6 +60,34 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
     );
 }
 
+function WebhookTestDialog() {
+    const [open, setOpen] = useState(false);
+    useEffect(() => {
+        const notifications = new EventSource("/api/webhook-tests");
+        notifications.onmessage = () => setOpen(true);
+        return () => notifications.close();
+    }, []);
+    const close = () => setOpen(false);
+    return (
+        <Dialog open={open} onClose={close} aria-describedby="webhook-test-message">
+            <DialogTitle>
+                <Success color="success" />
+                Webhook test successful
+            </DialogTitle>
+            <DialogContent>
+                <DialogContentText id="webhook-test-message">
+                    Received FluxDown’s test notification. No files were extracted.
+                </DialogContentText>
+            </DialogContent>
+            <DialogActions>
+                <Button variant="contained" autoFocus onClick={close}>
+                    OK
+                </Button>
+            </DialogActions>
+        </Dialog>
+    );
+}
+
 // A non-overlay scrollbar can otherwise push the last reserved card onto a new row.
 function measureScrollbar(cards: HTMLDivElement | null) {
     if (!cards) return;
@@ -58,7 +99,7 @@ function measureScrollbar(cards: HTMLDivElement | null) {
     return () => observer.disconnect();
 }
 
-function EmptyRules({ create }: { create: () => void }) {
+function EmptyRules({ create, busy }: { create: () => void; busy: boolean }) {
     return (
         <div className="empty">
             <svg
@@ -114,21 +155,69 @@ function EmptyRules({ create }: { create: () => void }) {
                 Match a filename, choose an archive type, and tell FluxDown Auto Extract how to
                 unpack it.
             </p>
-            <Button variant="contained" startIcon={<Add />} onClick={create}>
+            <Button variant="contained" startIcon={<Add />} disabled={busy} onClick={create}>
                 New rule
             </Button>
         </div>
     );
 }
 
+// Rule names can repeat, and the saved rule format has no ID.
+const cardIds = new WeakMap<Rule, number>();
+let nextCardId = 1;
+
+function cardId(rule: Rule) {
+    let id = cardIds.get(rule);
+    if (id === undefined) {
+        id = nextCardId++;
+        cardIds.set(rule, id);
+    }
+    return id;
+}
+
+function RuleCard({
+    rule,
+    index,
+    draggable,
+    children,
+}: {
+    rule: Rule;
+    index: number;
+    draggable: boolean;
+    children: ReactNode;
+}) {
+    const { ref, sortable } = useSortable({ id: cardId(rule), index, disabled: !draggable });
+    return (
+        <Paper
+            ref={ref}
+            component="article"
+            role="article"
+            variant="outlined"
+            className={"rule " + (rule.enabled ? "" : "off")}
+            aria-label={`Rule ${sortable.index + 1}: ${rule.name}`}
+            tabIndex={draggable ? 0 : -1}
+            data-sortable={draggable}
+        >
+            <span className="ruleIndex">#{sortable.index + 1}</span>
+            {children}
+        </Paper>
+    );
+}
+
 export default function Dashboard({ loaderData }: Route.ComponentProps) {
     const [data, setData] = useState(loaderData);
-    const [dialog, setDialog] = useState<"settings" | "edit" | "delete" | null>(
+    const [dialog, setDialog] = useState<"settings" | RuleDraft | "delete" | "run" | null>(
         data.config.configured ? null : "settings",
     );
+    const fileInput = useRef<HTMLInputElement>(null);
     const [index, setIndex] = useState(0);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
+    const [notice, setNotice] = useState("");
+    // At 67rem, 33vw can accommodate the 22rem minimum for all five filters.
+    const inlineEvents = useMediaQuery("(min-width: 67rem)");
+    const [eventsOpen, setEventsOpen] = useState(false);
+    if (inlineEvents && eventsOpen) setEventsOpen(false);
     function open(mode: typeof dialog, i = 0) {
         setError("");
         setIndex(i);
@@ -148,12 +237,38 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
             setData({ ...data, config: next });
             open(null);
         } catch (e) {
+            setData(data);
             setError(String(e));
         } finally {
             setBusy(false);
         }
     };
-    const create = () => open("edit", rules.length);
+    function reorder({ canceled, operation: { source } }: DragEndEvent) {
+        if (canceled || busy || !isSortable(source) || source.initialIndex === source.index) return;
+        const next = {
+            ...config,
+            rules: move(rules, source.initialIndex, source.index - source.initialIndex),
+        };
+        // Commit dnd-kit's preview immediately; save restores the previous order on failure.
+        setData({ ...data, config: next });
+        void save(next);
+    }
+    async function selectRule(input: HTMLInputElement) {
+        const file = input.files?.[0];
+        if (!file) return;
+        input.value = "";
+        setBusy(true);
+        setError("");
+        try {
+            const initial = await importRule(file);
+            open({ mode: "Import", initial }, rules.length);
+        } catch (e) {
+            setError(String(e));
+        } finally {
+            setBusy(false);
+        }
+    }
+    const create = () => open({ mode: "New", initial: newRule() }, rules.length);
     const close = () => open(null);
     const controls = { busy, error, close };
     return (
@@ -161,9 +276,42 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
             <Paper component="header" className="island row top">
                 <Mark />
                 <h1 className="grow">FluxDown Auto Extract</h1>
+                <input
+                    ref={fileInput}
+                    hidden
+                    type="file"
+                    accept=".json"
+                    onChange={(event) => selectRule(event.currentTarget)}
+                />
+                <IconButton
+                    disabled={busy}
+                    aria-label="Import rule"
+                    title="Import rule"
+                    onClick={() => fileInput.current?.click()}
+                >
+                    <Upload />
+                </IconButton>
+                <IconButton
+                    disabled={busy || !rules.some((rule) => rule.enabled)}
+                    aria-label="Run rules in folder"
+                    title="Run rules in folder"
+                    onClick={() => open("run")}
+                >
+                    <Run />
+                </IconButton>
                 <IconButton disabled={busy} aria-label="Settings" onClick={() => open("settings")}>
                     <SettingsIcon />
                 </IconButton>
+                {!inlineEvents && (
+                    <IconButton
+                        aria-label="Open events"
+                        aria-haspopup="dialog"
+                        aria-expanded={eventsOpen}
+                        onClick={() => setEventsOpen(true)}
+                    >
+                        <History />
+                    </IconButton>
+                )}
             </Paper>
             <Box
                 className="panels"
@@ -194,17 +342,20 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                     </div>
                     {error && !dialog && <Alert severity="error">{error}</Alert>}
                     {!rules.length ? (
-                        <EmptyRules create={create} />
+                        <EmptyRules create={create} busy={busy} />
                     ) : (
-                        <>
-                            <small>The first enabled rule that matches runs.</small>
+                        <DragDropProvider onDragEnd={reorder}>
+                            <small>
+                                The first enabled rule that matches runs.
+                                {rules.length > 1 && " Drag cards to reorder."}
+                            </small>
                             <div className="cards" ref={measureScrollbar}>
                                 {rules.map((rule, i) => (
-                                    <Paper
-                                        component="article"
-                                        key={i}
-                                        variant="outlined"
-                                        className={"rule " + (rule.enabled ? "" : "off")}
+                                    <RuleCard
+                                        key={cardId(rule)}
+                                        rule={rule}
+                                        index={i}
+                                        draggable={rules.length > 1 && !busy}
                                     >
                                         <div className="row">
                                             <span className="format">{rule.archive}</span>
@@ -257,34 +408,74 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                                             <IconButton
                                                 size="small"
                                                 disabled={busy}
+                                                aria-label={"Export rule " + rule.name}
+                                                title={
+                                                    rule.passwords.length
+                                                        ? "Export rule with plain-text passwords"
+                                                        : "Export rule"
+                                                }
+                                                onClick={() => exportRule(rule)}
+                                            >
+                                                <Download fontSize="small" />
+                                            </IconButton>
+                                            <Button
+                                                variant="outlined"
+                                                color="error"
+                                                size="medium"
+                                                sx={{ minWidth: 0, px: 1.5 }}
+                                                disabled={busy}
                                                 aria-label={"Delete " + rule.name}
                                                 onClick={() => open("delete", i)}
                                             >
-                                                <Delete fontSize="small" />
-                                            </IconButton>
+                                                <Delete />
+                                            </Button>
                                             <Button
                                                 disabled={busy}
                                                 color="inherit"
                                                 startIcon={<Edit />}
-                                                onClick={() => open("edit", i)}
+                                                onClick={() =>
+                                                    open({ mode: "Edit", initial: rule }, i)
+                                                }
                                             >
                                                 Edit rule
                                             </Button>
                                         </div>
-                                    </Paper>
+                                    </RuleCard>
                                 ))}
                             </div>
-                        </>
+                        </DragDropProvider>
                     )}
                 </Paper>
-                <Events />
+                <Events
+                    inline={inlineEvents}
+                    open={eventsOpen}
+                    onClose={() => setEventsOpen(false)}
+                />
             </Box>
             {dialog === "settings" && <SettingsDialog {...controls} data={data} save={save} />}
-            {dialog === "edit" && (
+            {dialog === "run" && (
+                <FolderDialog
+                    close={close}
+                    queued={(count) => {
+                        close();
+                        setNotice(
+                            count
+                                ? `Queued ${count} ${count === 1 ? "task" : "tasks"}. See Events for results.`
+                                : "No files matched an enabled rule.",
+                        );
+                    }}
+                />
+            )}
+            <Snackbar
+                open={!!notice}
+                autoHideDuration={5000}
+                message={notice}
+                onClose={() => setNotice("")}
+            />
+            {dialog && typeof dialog === "object" && (
                 <Workflow
                     {...controls}
-                    initial={rules[index] ?? newRule()}
-                    creating={index === rules.length}
+                    {...dialog}
                     save={(rule) => {
                         const next = [...rules];
                         next[index] = rule;
@@ -313,6 +504,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                     </DialogActions>
                 </Dialog>
             )}
+            <WebhookTestDialog />
         </Box>
     );
 }

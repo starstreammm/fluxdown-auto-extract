@@ -1,5 +1,6 @@
 mod config;
 mod extract;
+mod folders;
 mod volumes;
 
 use anyhow::{Context, Result, ensure};
@@ -9,10 +10,11 @@ use axum::{
     extract::{Query, Request, State},
     http::{HeaderMap, StatusCode, Uri, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Response, sse},
     routing::{get, post},
 };
 use config::{Config, engines, valid_name};
+use futures_util::stream;
 use hmac::{Hmac, Mac};
 use rusqlite::{Connection, params};
 use rust_embed::RustEmbed;
@@ -20,13 +22,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{
+    collections::HashSet,
+    convert::Infallible,
     fs::{self, OpenOptions},
     io::Write,
     net::{Ipv4Addr, SocketAddr},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use uuid::Uuid;
 
 #[derive(RustEmbed)]
@@ -49,11 +54,14 @@ async fn asset(uri: Uri) -> Response {
 
 type Shared = Arc<App>;
 const WEBHOOK_HEADER: &str = "X-FluxDown-Secret";
+// FluxDown's WebhookEvent::sample() uses a fixed ID, not a separate event type.
+const SAMPLE_TASK_ID: &str = "00000000-0000-4000-8000-000000000000";
 
 struct App {
     db: Mutex<Connection>,
     secret: String,
     worker: Semaphore,
+    webhook_tests: watch::Sender<()>,
 }
 
 impl App {
@@ -90,6 +98,7 @@ impl App {
             db: Mutex::new(db),
             secret,
             worker: Semaphore::new(1),
+            webhook_tests: watch::Sender::new(()),
         })
     }
 
@@ -265,13 +274,22 @@ struct Task {
     status: i32,
 }
 
-fn process(
-    app: &App,
-    id: i64,
-    config: &Config,
-    rule: &config::Rule,
-    task: Task,
-) -> Result<Option<String>> {
+enum Source {
+    Download(Task),
+    Local(PathBuf),
+}
+
+impl Source {
+    fn name(&self) -> &str {
+        match self {
+            Self::Download(task) => &task.file_name,
+            // Folder scans only include regular files with UTF-8 names.
+            Self::Local(path) => path.file_name().unwrap().to_str().unwrap(),
+        }
+    }
+}
+
+fn download_path(config: &Config, task: Task) -> Result<PathBuf> {
     valid_name(&task.file_name)?;
     let mut save_dir = task.save_dir;
     if !save_dir.ends_with(['/', '\\']) {
@@ -285,22 +303,50 @@ fn process(
                 .any(|c| c == std::path::Component::ParentDir),
         "Map the download directory to an absolute local path without '..'"
     );
-    let source = directory
+    Ok(directory
         .canonicalize()
         .with_context(|| format!("Cannot open {}", directory.display()))?
-        .join(task.file_name);
+        .join(task.file_name))
+}
+
+fn process(
+    app: &App,
+    id: i64,
+    config: &Config,
+    rule: &config::Rule,
+    source: Source,
+) -> Result<Option<String>> {
+    let (source, total_bytes) = match source {
+        Source::Download(task) => {
+            let size = task.total_bytes;
+            (download_path(config, task)?, size)
+        }
+        Source::Local(path) => (path, 0),
+    };
     let metadata = source
         .symlink_metadata()
         .with_context(|| format!("Cannot find {}", source.display()))?;
     ensure!(metadata.is_file(), "Download is not a regular file");
     ensure!(
-        task.total_bytes <= 0 || task.total_bytes as u64 == metadata.len(),
+        total_bytes <= 0 || total_bytes as u64 == metadata.len(),
         "File size does not match FluxDown"
     );
     let dest = extract::run(&source, &config.engine.path()?, rule, |detail| {
         app.update(id, "running", &detail)
     })?;
     Ok(dest.map(|path| format!("Saved to {}", path.display())))
+}
+
+async fn webhook_tests(State(app): State<Shared>) -> impl IntoResponse {
+    let notifications = stream::unfold(app.webhook_tests.subscribe(), |mut receiver| async move {
+        receiver.changed().await.ok()?;
+        let event = sse::Event::default().data("received");
+        Some((Ok::<_, Infallible>(event), receiver))
+    });
+    (
+        [("X-Accel-Buffering", "no")],
+        sse::Sse::new(notifications).keep_alive(sse::KeepAlive::default()),
+    )
 }
 
 async fn webhook(
@@ -328,51 +374,89 @@ async fn webhook(
                 "Expected a completed FluxDown task".into(),
             )
         })?;
-    let config = app.config()?;
-    let mut selected = None;
-    for (index, rule) in config.rules.iter().enumerate() {
-        if rule.matches(&task.file_name)? {
-            selected = Some(index);
-            break;
-        }
-    }
-    let Some(index) = selected else {
+    if task.id == SAMPLE_TASK_ID {
+        app.webhook_tests.send_replace(());
         return Ok(StatusCode::NO_CONTENT);
-    };
-    let id = {
-        let db = app.db.lock().unwrap();
-        let inserted = db.execute(
-            "INSERT OR IGNORE INTO events(task, filename, rule, status, detail) VALUES (?1, ?2, ?3, 'running', 'Queued')",
-            params![task.id, task.file_name, config.rules[index].name],
-        ).context("Queue download")?;
-        if inserted == 0 {
-            return Ok(StatusCode::NO_CONTENT);
-        }
-        db.last_insert_rowid()
-    };
-    tokio::spawn(async move {
-        let _permit = app.worker.acquire().await.unwrap();
-        let state = app.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            process(&state, id, &config, &config.rules[index], task)
-        })
-        .await
-        .context("Extraction worker failed")
-        .and_then(|r| r);
-        let update = match result {
-            Ok(Some(detail)) => app.update(id, "completed", &detail),
-            Ok(None) => app.update(
-                id,
-                "skipped",
-                "Incomplete archive. Waiting for another volume notification.",
-            ),
-            Err(error) => app.update(id, "failed", &format!("{error:#}")),
+    }
+    if queue(app, [Source::Download(task)])? == 0 {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    Ok(StatusCode::ACCEPTED)
+}
+
+fn queue(app: Shared, sources: impl IntoIterator<Item = Source>) -> Result<usize> {
+    let config = Arc::new(app.config()?);
+    let select = config.matcher()?;
+    let mut groups = HashSet::new();
+    let mut jobs = Vec::new();
+    for source in sources {
+        let name = source.name();
+        let Some(index) = select(name) else {
+            continue;
         };
-        if let Err(error) = update {
-            eprintln!("Cannot record task #{id}: {error:#}");
+        if matches!(source, Source::Local(_))
+            && let Some(key) = volumes::group_key(name, config.rules[index].auto_rename)
+            && !groups.insert((index, key))
+        {
+            continue;
+        }
+        jobs.push((index, source));
+    }
+    if jobs.is_empty() {
+        return Ok(0);
+    }
+    let mut queued = Vec::new();
+    {
+        let mut db = app.db.lock().unwrap();
+        let tx = db.transaction().context("Start queue transaction")?;
+        let mut insert = tx
+            .prepare(
+                "INSERT OR IGNORE INTO events(task, filename, rule, status, detail)
+                 VALUES (?1, ?2, ?3, 'running', 'Queued')",
+            )
+            .context("Prepare queue")?;
+        for (index, source) in jobs {
+            let task_id = match &source {
+                Source::Download(task) => task.id.clone(),
+                Source::Local(_) => format!("manual:{}", Uuid::new_v4()),
+            };
+            let inserted = insert
+                .execute(params![task_id, source.name(), config.rules[index].name])
+                .context("Queue download")?;
+            if inserted != 0 {
+                queued.push((tx.last_insert_rowid(), index, source));
+            }
+        }
+        drop(insert);
+        tx.commit().context("Commit queue")?;
+    }
+    let count = queued.len();
+    tokio::spawn(async move {
+        for (id, index, source) in queued {
+            let _permit = app.worker.acquire().await.unwrap();
+            let state = app.clone();
+            let config = config.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                process(&state, id, &config, &config.rules[index], source)
+            })
+            .await
+            .context("Extraction worker failed")
+            .and_then(|r| r);
+            let update = match result {
+                Ok(Some(detail)) => app.update(id, "completed", &detail),
+                Ok(None) => app.update(
+                    id,
+                    "skipped",
+                    "Incomplete archive. Waiting for another volume notification.",
+                ),
+                Err(error) => app.update(id, "failed", &format!("{error:#}")),
+            };
+            if let Err(error) = update {
+                eprintln!("Cannot record task #{id}: {error:#}");
+            }
         }
     });
-    Ok(StatusCode::ACCEPTED)
+    Ok(count)
 }
 
 async fn check_host(State(addr): State<SocketAddr>, req: Request, next: Next) -> Response {
@@ -438,6 +522,9 @@ async fn main() -> Result<()> {
         .route("/api/settings", get(settings).put(save))
         .route("/api/patterns/validate", post(validate_patterns))
         .route("/api/events", get(events))
+        .route("/api/folders", get(folders::list))
+        .route("/api/run", post(folders::run))
+        .route("/api/webhook-tests", get(webhook_tests))
         .route("/api/webhook", post(webhook))
         .fallback(asset)
         .layer(middleware::from_fn_with_state(addr, check_host))

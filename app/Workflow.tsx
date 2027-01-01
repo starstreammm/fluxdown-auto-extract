@@ -286,16 +286,16 @@ function ClearUp({ rule, patch }: { rule: Rule; patch: (value: Partial<Rule>) =>
     );
 }
 
+export type RuleDraft = { initial: Rule; mode: "New" | "Edit" | "Import" };
+
 export default function Workflow({
     initial,
-    creating,
+    mode,
     save,
     close,
     busy,
     error,
-}: {
-    initial: Rule;
-    creating: boolean;
+}: RuleDraft & {
     save: (rule: Rule) => void;
     close: () => void;
     busy: boolean;
@@ -303,7 +303,7 @@ export default function Workflow({
 }) {
     const [rule, setRule] = useState(initial);
     const [active, setActive] = useState(0);
-    const [reached, setReached] = useState(creating ? 0 : 4);
+    const [reached, setReached] = useState(mode === "New" ? 0 : 4);
     const [checked, setChecked] = useState(initial);
     const [checking, setChecking] = useState(false);
     const [stepError, setStepError] = useState("");
@@ -422,6 +422,8 @@ export default function Workflow({
     const summary = (step: Step) =>
         `${count(step.renames.length, "rename")} · ${count(step.commands.length, "command")}`;
     const pw = rule.passwords;
+    const hasCommands =
+        rule.before.commands.length + rule.each.commands.length + rule.cleanupCommands.length > 0;
     const original = rule.deleteOriginal ? "Delete the original on success" : "Keep the original";
     const cleanup = [
         rule.filterMode === "include" ? "Include" : "Exclude",
@@ -438,15 +440,30 @@ export default function Workflow({
             onClose={busy || checking ? undefined : close}
             className="editor"
         >
-            <DialogTitle>{creating ? "New rule" : "Edit rule"}</DialogTitle>
+            <DialogTitle>{mode} rule</DialogTitle>
             <DialogContent>
                 <div className="workflow" ref={workflow} inert={busy || checking}>
+                    {mode === "Import" && (hasCommands || rule.deleteOriginal) && (
+                        <Alert severity="warning" sx={{ alignSelf: "stretch", mb: 1 }}>
+                            {hasCommands &&
+                                "Review the shell commands. They run as the server user. "}
+                            {rule.deleteOriginal &&
+                                "This rule deletes the download after extraction."}
+                        </Alert>
+                    )}
                     {node(
                         0,
                         <Match />,
                         "Match download",
                         rule.patterns.join(" or ") || "Choose the original filename pattern",
                         <>
+                            {mode === "Import" && (
+                                <Toggle
+                                    label="Enable this rule after import"
+                                    value={rule.enabled}
+                                    change={(enabled) => patch({ enabled })}
+                                />
+                            )}
                             <div className="row pair">
                                 <TextField
                                     label="Rule name"

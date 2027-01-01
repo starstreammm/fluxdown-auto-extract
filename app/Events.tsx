@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import Alert from "@mui/material/Alert";
 import Paper from "@mui/material/Paper";
 import ButtonBase from "@mui/material/ButtonBase";
+import Drawer from "@mui/material/Drawer";
+import IconButton from "@mui/material/IconButton";
+import Close from "@mui/icons-material/CloseRounded";
 import History from "@mui/icons-material/HistoryRounded";
 import Success from "@mui/icons-material/CheckCircleRounded";
 import Skipped from "@mui/icons-material/SkipNextRounded";
@@ -12,11 +15,21 @@ import { request, type TaskEvent } from "./model";
 const filters = ["All", "Running", "Completed", "Skipped", "Failed"];
 const icons = { completed: Success, failed: Failed, running: Running, skipped: Skipped };
 
-export default function Events() {
+export default function Events({
+    inline,
+    open,
+    onClose,
+}: {
+    inline: boolean;
+    open: boolean;
+    onClose: () => void;
+}) {
+    const visible = inline || open;
     const [filter, setFilter] = useState("All");
     const [events, setEvents] = useState<TaskEvent[]>();
     const [error, setError] = useState("");
     useEffect(() => {
+        if (!visible) return;
         const controller = new AbortController();
         let timer: number;
         async function refresh() {
@@ -38,12 +51,17 @@ export default function Events() {
             controller.abort();
             clearTimeout(timer);
         };
-    }, [filter]);
-    return (
-        <Paper component="aside" className="island feed">
+    }, [filter, visible]);
+    const content = (
+        <>
             <h2 className="row">
                 <History />
-                Events
+                <span className="grow">Events</span>
+                {!inline && (
+                    <IconButton aria-label="Close events" edge="end" onClick={onClose}>
+                        <Close />
+                    </IconButton>
+                )}
             </h2>
             <div className="filters" role="group" aria-label="Filter events">
                 {filters.map((label) => (
@@ -105,6 +123,20 @@ export default function Events() {
                     </div>
                 )}
             </div>
+        </>
+    );
+    return inline ? (
+        <Paper component="aside" className="island feed">
+            {content}
         </Paper>
+    ) : (
+        <Drawer
+            anchor="right"
+            open={open}
+            onClose={onClose}
+            slotProps={{ paper: { className: "feed", "aria-label": "Events" } }}
+        >
+            {content}
+        </Drawer>
     );
 }

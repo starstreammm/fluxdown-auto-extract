@@ -125,6 +125,21 @@ impl Config {
         Ok(config)
     }
 
+    // Compile once for the entire folder, preserving the dashboard's rule order.
+    pub fn matcher(&self) -> Result<impl Fn(&str) -> Option<usize> + use<>> {
+        let mut rules = Vec::new();
+        for (index, rule) in self.rules.iter().enumerate() {
+            if rule.enabled {
+                rules.push((index, rule.archive, RegexSet::new(&rule.patterns)?));
+            }
+        }
+        Ok(move |name: &str| {
+            rules.iter().find_map(|(index, archive, patterns)| {
+                patterns.is_match(archive.base_name(name)).then_some(*index)
+            })
+        })
+    }
+
     pub fn translate(&self, path: &str) -> Result<PathBuf> {
         let mut best = None;
         for mapping in &self.mappings {
@@ -275,10 +290,6 @@ impl Rule {
             FilterMode::Include => &self.include,
             FilterMode::Exclude => &self.exclude,
         }
-    }
-
-    pub fn matches(&self, name: &str) -> Result<bool> {
-        Ok(self.enabled && RegexSet::new(&self.patterns)?.is_match(self.archive.base_name(name)))
     }
 
     pub fn stop(&self, layer: usize, files: &[PathBuf]) -> Result<bool> {

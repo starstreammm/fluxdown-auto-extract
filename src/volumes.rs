@@ -3,11 +3,12 @@ use anyhow::{Context, Result, ensure};
 use regex::Regex;
 use std::{
     fs,
-    io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::LazyLock,
 };
+use tempfile::Builder;
+use uuid::Uuid;
 
 // Prefer the last token (e.g. release.123.7z.001). Keep both sides of the
 // digits as the group key so similarly named downloads aren't staged together.
@@ -65,19 +66,15 @@ fn volume(name: &str, auto: bool) -> Option<Volume> {
     })
 }
 
-pub struct Sources {
-    pub paths: Vec<PathBuf>,
-    pub list_after_rename: bool,
+pub fn group_key(name: &str, auto: bool) -> Option<String> {
+    volume(name, auto).map(|part| part.key)
 }
 
-pub fn sources(source: &Path, engine: &Path, rule: &Rule) -> Result<Option<Sources>> {
+pub fn sources(source: &Path, engine: &Path, rule: &Rule) -> Result<Option<Vec<PathBuf>>> {
     let auto = rule.auto_rename;
     let name = source.file_name().unwrap().to_string_lossy();
     let Some(group) = volume(&name, auto) else {
-        return Ok(Some(Sources {
-            paths: vec![source.to_owned()],
-            list_after_rename: false,
-        }));
+        return Ok(Some(vec![source.to_owned()]));
     };
     let mut parts = vec![(group.number, source.to_owned())];
     for entry in fs::read_dir(source.parent().unwrap())? {
@@ -92,63 +89,49 @@ pub fn sources(source: &Path, engine: &Path, rule: &Rule) -> Result<Option<Sourc
         }
     }
     parts.sort_unstable_by_key(|(number, _)| *number);
-    for (i, (number, _)) in parts.iter().enumerate() {
-        ensure!(*number as usize > i, "Duplicate volume number for {name}");
-        if *number as usize != i + 1 {
-            return Ok(None);
+    // Let 7-Zip discover disguised siblings without staging a job or touching the originals.
+    let mut aliases = Vec::new();
+    if auto && volume(&name, false).is_none() {
+        let base = format!(".flux-list-{}", Uuid::new_v4().simple());
+        for (number, path) in &parts {
+            let alias = volume_name(&base, rule.archive, *number);
+            let mut builder = Builder::new();
+            builder.prefix(&alias).rand_bytes(0);
+            let parent = path.parent().unwrap();
+            #[cfg(unix)]
+            let link = builder.make_in(parent, |target| std::os::unix::fs::symlink(path, target));
+            #[cfg(not(unix))]
+            let link = builder.make_in(parent, |target| fs::hard_link(path, target));
+            let alias = match link {
+                Ok(link) => link.into_temp_path(),
+                Err(error) => {
+                    // Some shares don't support links. Create exclusively, never replace a file.
+                    let mut copy = builder.tempfile_in(parent).with_context(|| {
+                        format!("Cannot link {} ({error}) or create a copy", path.display())
+                    })?;
+                    std::io::copy(&mut fs::File::open(path)?, &mut copy)?;
+                    copy.into_temp_path()
+                }
+            };
+            aliases.push(alias);
         }
     }
-    let paths: Vec<_> = parts.into_iter().map(|(_, path)| path).collect();
-    let list_after_rename = match seven_zip_complete(&paths)? {
-        Some(false) => return Ok(None),
-        Some(true) => false,
-        // Disguised volumes need their normalized names before 7-Zip can find siblings.
-        None if auto && volume(&name, false).is_none() => true,
-        None if !list_complete(engine, &paths[0], rule)? => return Ok(None),
-        None => false,
-    };
-    Ok(Some(Sources {
-        paths,
-        list_after_rename,
-    }))
-}
-
-// A split archive can have consecutive part numbers and still be missing its tail.
-// The 7z start header gives the offset (relative to byte 32) and size of the end header.
-fn seven_zip_complete(parts: &[PathBuf]) -> Result<Option<bool>> {
-    let mut header = Vec::with_capacity(32);
-    let mut size = 0u64;
-    for part in parts {
-        let metadata = part.symlink_metadata()?;
-        ensure!(metadata.is_file(), "Volume is not a regular file");
-        let len = metadata.len();
-        if len == 0 {
-            return Ok(Some(false));
-        }
-        size = size.checked_add(len).context("Volume size overflow")?;
-        if header.len() < 32 {
-            fs::File::open(part)?
-                .take(32 - header.len() as u64)
-                .read_to_end(&mut header)?;
-        }
+    let (number, candidate) = &parts[0];
+    let probe = aliases.first().map_or(candidate.as_path(), |p| p);
+    let ready = list_complete(engine, probe, rule);
+    for alias in aliases {
+        alias
+            .close()
+            .context("Cannot remove temporary volume alias")?;
     }
-    if !header.starts_with(b"7z\xbc\xaf\x27\x1c") {
+    if !ready? {
         return Ok(None);
     }
-    if header.len() < 32 {
-        return Ok(Some(false));
-    }
-    let offset = u64::from_le_bytes(header[12..20].try_into().unwrap());
-    let length = u64::from_le_bytes(header[20..28].try_into().unwrap());
-    if offset == 0 && length == 0 {
-        return Ok(None);
-    }
-    Ok(Some(
-        size >= 32u64.saturating_add(offset).saturating_add(length),
-    ))
+    ensure!(*number == 1, "Cannot find the first volume for {name}");
+    Ok(Some(parts.into_iter().map(|(_, path)| path).collect()))
 }
 
-pub fn list_complete(engine: &Path, first: &Path, rule: &Rule) -> Result<bool> {
+fn list_complete(engine: &Path, candidate: &Path, rule: &Rule) -> Result<bool> {
     for password in rule.password_candidates() {
         let mut command = Command::new(engine);
         // Exclude the file listing: only archive diagnostics are needed.
@@ -158,7 +141,7 @@ pub fn list_complete(engine: &Path, first: &Path, rule: &Rule) -> Result<bool> {
         }
         let output = command
             .arg("--")
-            .arg(first)
+            .arg(candidate)
             .stdin(Stdio::null())
             .output()
             .context("Cannot start 7-Zip to check volumes")?;
@@ -185,25 +168,28 @@ pub fn list_complete(engine: &Path, first: &Path, rule: &Rule) -> Result<bool> {
     }
     anyhow::bail!(
         "Cannot list {}. Check passwords and archive format.",
-        first.display()
+        candidate.display()
     )
+}
+
+fn volume_name(base: &str, archive: Archive, number: u32) -> String {
+    if archive == Archive::Rar {
+        format!("{base}.part{number:02}.rar")
+    } else {
+        format!("{base}.{}.{number:03}", archive.ext())
+    }
 }
 
 pub fn normalized(name: &str, archive: Archive, single: bool) -> String {
     let ext = archive.ext();
     if let Some(part) = volume(name, true) {
         if !part.legacy {
-            let number = part.number;
             let base = part
                 .base
                 .strip_suffix(&format!(".{ext}"))
                 .unwrap_or(&part.base);
             let base = if base.is_empty() { "archive" } else { base };
-            return if archive == Archive::Rar {
-                format!("{base}.part{number:02}.rar")
-            } else {
-                format!("{base}.{ext}.{number:03}")
-            };
+            return volume_name(base, archive, part.number);
         }
         if part.number != 1 {
             return name.to_owned();
